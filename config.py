@@ -20,7 +20,7 @@ def _load_env_file() -> None:
 
 _load_env_file()
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 AI_TIMEOUT_SECONDS = int(os.environ.get("AI_TIMEOUT_SECONDS", "90"))
 
 BIND_HOST = os.environ.get("BIND_HOST", "0.0.0.0")
@@ -31,13 +31,22 @@ SECRET_KEY = os.environ.get("SECRET_KEY", "")
 ALLOW_CIDRS = [x.strip() for x in os.environ.get("ALLOW_CIDRS", "10.0.0.0/8,127.0.0.1/32").split(",") if x.strip()]
 SESSION_HOURS = int(os.environ.get("SESSION_HOURS", "12"))
 SYNC_SCRIPT = BASE_DIR / "sync.py"
-SSH_HOST = os.environ.get("SSH_HOST", "root@10.5.0.61")
+# 开源默认不预置任何生产地址。首次安装可用 SSH_HOST 播种数据源，之后由设置页管理。
+SSH_HOST = os.environ.get("SSH_HOST", "")
 
+# 官方 management/pkg/constants/detectlog.go 的 AttackType 全量映射
 ATTACK_TYPES = {
-    0: "SQL 注入", 1: "XSS 跨站脚本", 2: "CSRF", 3: "SSRF", 5: "WebShell",
-    6: "Java 反序列化", 7: "远程代码执行", 8: "代码执行", 9: "命令注入",
-    10: "文件上传", 11: "文件包含", 14: "敏感路径扫描", 17: "组件漏洞利用",
-    20: "文件上传（规则）", 22: "业务 API 异常", 29: "SSTI 模板注入",
+    -4: "超长数据", -3: "黑名单", -2: "白名单", -1: "非攻击",
+    0: "SQL 注入", 1: "XSS", 2: "CSRF", 3: "SSRF", 4: "拒绝服务",
+    5: "后门", 6: "反序列化", 7: "代码执行", 8: "代码注入",
+    9: "命令注入", 10: "文件上传", 11: "文件包含", 12: "重定向",
+    13: "权限不当", 14: "信息泄露", 15: "未授权访问", 16: "不安全的配置",
+    17: "XXE", 18: "XPath 注入", 19: "LDAP 注入", 20: "目录穿越",
+    21: "扫描器", 22: "水平权限绕过", 23: "垂直权限绕过", 24: "文件修改",
+    25: "文件读取", 26: "文件删除", 27: "逻辑错误", 28: "CRLF 注入",
+    29: "模板注入", 30: "点击劫持", 31: "缓冲区溢出", 32: "整数溢出",
+    33: "格式化字符串", 34: "条件竞争", 35: "HTTP 协议违规",
+    61: "超时", 62: "未知", 63: "威胁情报", 64: "Cookie 篡改",
 }
 RISK_NAMES = {3: "高危", 2: "中危", 1: "低危"}
 ACTION_NAMES = {0: "放行", 1: "拦截"}

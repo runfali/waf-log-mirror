@@ -76,6 +76,11 @@ function typeName(value) {
 }
 function riskName(value) { return ({ 3: '高危', 2: '中危', 1: '低危' })[value] || '未知'; }
 function actionName(value) { return Number(value) === 1 ? '拦截' : '放行'; }
+function requestURL(e) {
+  const raw = e.url_path || '';
+  if (!e.query_string || raw.indexOf('?') !== -1) return raw;
+  return raw + '?' + e.query_string;
+}
 function riskClass(value) { return ({ 3: 'high', 2: 'medium', 1: 'low' })[value] || 'neutral'; }
 function rangeLabel() {
   if (state.range === '24h') return '最近 24 小时';
@@ -110,7 +115,12 @@ async function api(path, options = {}) {
   if (res.status === 401) { location.href = '/login'; throw new Error('登录已过期'); }
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
-  if (!res.ok) throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
+  if (!res.ok) {
+    const err = new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 function postJSON(path, body) {
@@ -224,16 +234,17 @@ function paintRange() {
 }
 function setRouteChrome() {
   const config = {
-    overview: ['安全总览', '雷池 WAF 生产防护数据 · 本地只读镜像'],
+    overview: ['安全总览', '雷池 WAF 检测日志 · 本地只读镜像'],
     logs: ['攻击日志', '逐条查看检测事件、来源、规则与请求上下文'],
     rules: ['规则与情报', '命中规则分布、攻击类型字典与观测口径'],
     ai: ['AI 研判', '基于只读聚合统计的辅助分析'],
-    settings: ['设置', '账号安全、外观主题与模型接口'],
-  }[state.route] || ['安全总览', '雷池 WAF 生产防护数据'];
+    settings: ['设置', '账号安全、外观主题、数据源与模型接口'],
+    diagnostics: ['数据源诊断', '连接、schema 指纹、本地镜像与同步历史'],
+  }[state.route] || ['安全总览', '雷池 WAF 检测日志 · 本地只读镜像'];
   $('#page-title').textContent = config[0];
   $('#page-subtitle').textContent = config[1];
   $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.nav === state.route));
-  $('#range-pills').hidden = ['rules', 'ai', 'settings'].includes(state.route);
+  $('#range-pills').hidden = ['rules', 'ai', 'settings', 'diagnostics'].includes(state.route);
   document.title = config[0] + ' · 雷池观测台';
 }
 
@@ -244,11 +255,12 @@ function paintSync(sync) {
   const last = sync.last || {};
   const running = sync.running || last.status === 'running';
   const failed = !running && last.status === 'error';
+  const empty = !Number(sync.db_count || 0);
   const dot = $('#sync-dot');
   dot.className = 'dot ' + (running ? 'warn' : failed ? 'err' : 'ok');
-  $('#sync-label').textContent = running ? '正在同步…' : failed ? '同步失败' : '镜像已同步';
+  $('#sync-label').textContent = running ? '正在同步…' : failed ? '同步失败' : empty ? '暂无事件' : '镜像已同步';
   const count = fmtNum(sync.db_count) + ' 条事件';
-  const lag = sync.lag_seconds == null ? '等待首次同步' : '数据 ' + fmtLag(sync.lag_seconds);
+  const lag = sync.lag_seconds == null ? (last.finished_at ? '暂无事件' : '等待首次同步') : '数据 ' + fmtLag(sync.lag_seconds);
   const lastTime = last.finished_at ? ' · 最近 ' + fmtClock(last.finished_at, false) : '';
   $('#sync-meta').textContent = count + ' · ' + lag + lastTime;
   if (failed && last.error) $('#sync-meta').title = last.error;
@@ -294,6 +306,7 @@ async function renderOverview() {
   const topType = data.types[0];
   const topSite = data.sites[0];
   const topSource = data.sources[0];
+  const srcLabel = (state.meta && state.meta.source && state.meta.source.label) || '远端雷池';
   const highFoot = k.events ? `<span class="tag-danger">${fmtPct(k.high_pct)}</span> 事件为高危` : '暂无事件';
   const deniedFoot = k.events ? (k.denied > 0 ? `<b>${fmtNum(k.denied)}</b> 起拦截 · ${fmtPct(k.allow_pct)} 放行` : `<b>${fmtPct(k.allow_pct)}</b> 放行`) : '暂无事件';
   const html = `<div class="fade">
@@ -324,7 +337,7 @@ async function renderOverview() {
         </div>
       </div></section>
     </div>
-    <div class="note-box"><b>数据口径</b>：仅统计雷池检测事件（mgt_detect_log_basic），不含恶意 IP 情报命中；处置统计取自 action 字段，随 WAF 实际运行状态自动更新。<div class="dotline">时间范围：${esc(rangeLabel())}；数据来自 10.5.0.61 的本地只读镜像，每 5 分钟增量同步，生产 WAF 与源站不受影响。</div></div>
+    <div class="note-box"><b>数据口径</b>：仅统计雷池检测事件（mgt_detect_log_basic），不含恶意 IP 情报命中；处置统计取自 action 字段，随 WAF 实际运行状态自动更新。<div class="dotline">时间范围：${esc(rangeLabel())}；数据来自 ${esc(srcLabel)} 的本地只读镜像，每 5 分钟增量同步，远端 WAF 与源站不受影响。</div></div>
   </div>`;
   $('#view').innerHTML = html;
   bindTrend(data.trend.points);
@@ -507,7 +520,8 @@ function renderLogs(data) {
   } else {
     rows = data.rows.map(row => {
       const url = row.url_path || '';
-      const query = row.query_string ? '?' + row.query_string : '';
+      const query = row.query_string && url.indexOf('?') === -1 ? '?' + row.query_string : '';
+      const fullUrl = requestURL(row);
       const location = [row.country, row.province].filter(Boolean).join(' · ') || '未知来源';
       return `<tr data-event-id="${esc(row.event_id)}" tabindex="0">
         <td><div class="t-time">${fmtClock(row.created_at)}<span class="d">${fmtDate(row.created_at)}</span></div></td>
@@ -516,7 +530,7 @@ function renderLogs(data) {
         <td><span class="badge type">${esc(row.attack_type_name)}</span></td>
         <td><span class="badge ${riskClass(row.risk_level)}">${esc(row.risk_name)}</span></td>
         <td><span class="badge ${Number(row.action) === 1 ? 'deny' : 'allow'}">${esc(row.action_name)}</span></td>
-        <td><div class="t-url" title="${esc(url + query)}"><span class="m">${esc((row.method || 'GET').toUpperCase())}</span>${esc(url)}<span class="s">${esc(query)}</span><span class="s">${esc(row.status_code || '')}</span></div><div class="t-rule" title="${esc(row.rule_id)}">规则 ${esc(row.rule_id || '—')}</div></td>
+        <td><div class="t-url" title="${esc(fullUrl)}"><span class="m">${esc((row.method || 'GET').toUpperCase())}</span>${esc(url)}<span class="s">${esc(query)}</span>${row.status_code ? `<span class="s st">· ${esc(row.status_code)}</span>` : ''}</div><div class="t-rule" title="${esc(row.rule_id)}">规则 ${esc(row.rule_id || '—')}</div></td>
       </tr>`;
     }).join('');
   }
@@ -635,7 +649,7 @@ function closeDrawer() {
   $('#drawer').setAttribute('aria-hidden', 'true');
 }
 function renderDetail(e) {
-  const url = (e.url_path || '') + (e.query_string ? '?' + e.query_string : '');
+  const url = requestURL(e);
   $('#drawer-title').textContent = e.host || '攻击事件';
   $('#drawer-sub').textContent = fmtFull(e.created_at) + ' · ' + e.event_id;
   const header = e.req_header || '';
@@ -654,9 +668,12 @@ function renderDetail(e) {
     ${detailItem('JA4 指纹', e.ja4_fingerprint, true)}
   </div></div>
   <div class="detail-section"><h3>请求 URL</h3><div class="detail-actions"><button class="copy-btn" type="button" data-copy-target="d-url">复制</button></div><div class="detail-url" id="d-url"><span class="method">${esc((e.method || 'GET').toUpperCase())}</span>${esc(url || '—')}</div></div>
+  ${copyBlock('query', '解码 Query', e.query_string)}
   ${copyBlock('payload', '命中内容 / Payload', e.payload)}
   ${copyBlock('reqbody', '请求体', e.req_body)}
   <div class="detail-section"><h3>请求头</h3><details class="raw"><summary>展开原始请求头（${fmtNum((header || '').length)} 字符）</summary><pre class="code">${header ? esc(header) : '无记录'}</pre></details></div>
+  ${copyBlock('rspheader', '响应头', e.rsp_header)}
+  ${copyBlock('rspbody', '响应体', e.rsp_body)}
   <div class="detail-section"><h3>定位与解码</h3><div class="detail-grid">
     ${detailItem('命中位置', e.location)}
     ${detailItem('解码路径', e.decode_path)}
@@ -677,6 +694,141 @@ function themeCard(mode, label, description, iconName, current) {
 function settingsMetaRow(label, value) {
   return `<div class="meta-row"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
 }
+function fmtBytes(value) {
+  const n = Number(value || 0);
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+  return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+}
+function sourceModeName(mode) {
+  return ({ ssh_docker: 'SSH + Docker', ssh_psql: 'SSH + psql', local_psql: '本机 psql' })[mode] || '未配置';
+}
+function sourceStatus(s) {
+  if (!s || !s.configured) return { cls: 'warn', text: '未配置' };
+  if (s.schema_warnings && s.schema_warnings.length) return { cls: 'warn', text: '已连接 · 有兼容提示' };
+  return { cls: 'ok', text: '已连接' };
+}
+function sourceCardHTML(s) {
+  const src = (s && s.source) || {};
+  const status = sourceStatus(src);
+  const mode = src.mode || 'ssh_docker';
+  const auth = src.auth || 'key';
+  const pwdPlaceholder = src.ssh_password_set ? '已保存密码 · 留空不修改' : '输入 SSH 密码';
+  return `<section class="panel settings-card source-card">
+    <div class="panel-head"><div><h2>数据源</h2><p>只读连接雷池 PostgreSQL；保存后立即生效，可随时切换</p></div><div class="panel-head-side"><span class="status-pill ${status.cls}">${status.text}</span><a class="panel-link" href="/diagnostics">数据源诊断</a></div></div>
+    <div class="panel-body">
+      <form id="source-form" class="settings-form" autocomplete="off">
+        <div class="form-row three">
+          <div class="field"><label for="src-mode">连接方式</label><select id="src-mode"><option value="ssh_docker" ${mode === 'ssh_docker' ? 'selected' : ''}>SSH + Docker（雷池默认）</option><option value="ssh_psql" ${mode === 'ssh_psql' ? 'selected' : ''}>SSH + 主机 psql</option><option value="local_psql" ${mode === 'local_psql' ? 'selected' : ''}>本机 psql</option></select><span class="field-help">推荐 SSH + Docker，与雷池部署方式一致</span></div>
+          <div class="field"><label for="src-label">显示名称</label><input id="src-label" value="${esc(src.label || '')}" placeholder="例如：生产雷池"></div>
+          <div class="field"><label for="src-initial-days">初始回溯（天）</label><input id="src-initial-days" type="number" min="0" max="3650" value="${esc(String(src.initial_days == null ? 30 : src.initial_days))}"><span class="field-help">首次同步向前取多少天；之后走增量</span></div>
+        </div>
+        <div class="source-group" data-src-ssh>
+          <div class="form-row three">
+            <div class="field"><label for="src-host">SSH 主机</label><input id="src-host" value="${esc(src.ssh_host || '')}" placeholder="10.0.0.10 或 waf.example.com" autocomplete="off"></div>
+            <div class="field"><label for="src-port">SSH 端口</label><input id="src-port" type="number" min="1" max="65535" value="${esc(String(src.ssh_port || 22))}"></div>
+            <div class="field"><label for="src-user">SSH 用户</label><input id="src-user" value="${esc(src.ssh_user || 'root')}" autocomplete="username"></div>
+          </div>
+          <div class="form-row three">
+            <div class="field"><label for="src-auth">认证方式</label><select id="src-auth"><option value="key" ${auth === 'key' ? 'selected' : ''}>私钥</option><option value="password" ${auth === 'password' ? 'selected' : ''}>密码</option></select></div>
+            <div class="field" data-src-key><label for="src-key">私钥路径</label><input id="src-key" value="${esc(src.ssh_key || '')}" placeholder="~/.ssh/id_rsa" autocomplete="off"><span class="field-help">运行工作台的系统用户可读</span></div>
+            <div class="field" data-src-password><label for="src-password">SSH 密码</label><input id="src-password" type="password" value="" placeholder="${esc(pwdPlaceholder)}" autocomplete="new-password"><span class="field-help">加密保存在本机；留空保留已保存密码</span></div>
+          </div>
+        </div>
+        <div class="form-row three">
+          <div class="field" data-src-docker><label for="src-container">PostgreSQL 容器名</label><input id="src-container" value="${esc(src.container || 'safeline-pg')}" placeholder="safeline-pg"></div>
+          <div class="field"><label for="src-psql">psql 路径</label><input id="src-psql" value="${esc(src.psql_path || 'psql')}" placeholder="psql"></div>
+          <div class="field"><label for="src-timeout">查询超时（秒）</label><input id="src-timeout" type="number" min="10" max="600" value="${esc(String(src.timeout || 120))}"></div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label for="src-db-user">数据库用户</label><input id="src-db-user" value="${esc(src.db_user || 'safeline-ce')}" autocomplete="off"></div>
+          <div class="field"><label for="src-db-name">数据库名</label><input id="src-db-name" value="${esc(src.db_name || 'safeline-ce')}" autocomplete="off"></div>
+          <div class="field"><label for="src-db-host">数据库主机（可选）</label><input id="src-db-host" value="${esc(src.db_host || '')}" placeholder="留空走默认 socket / 容器内 localhost"></div>
+          <div class="field"><label for="src-db-port">数据库端口（可选）</label><input id="src-db-port" type="number" min="0" max="65535" value="${esc(String(src.db_port || 0))}"></div>
+        </div>
+        <div class="source-status"><span class="inline-result" id="src-test-result"></span><span class="field-help">工作台只发只读查询，不修改雷池表、索引或配置；数据库密码不会保存。</span></div>
+        <div class="settings-actions"><button class="btn primary" id="src-save" type="submit">测试并保存</button><button class="btn" id="src-test-btn" type="button">仅测试连接</button><span class="field-help">切换数据源会二次确认并清空本地镜像；远端库不受影响</span></div>
+      </form>
+    </div>
+  </section>`;
+}
+function sourcePayload() {
+  const val = id => ($(id)?.value || '').trim();
+  return {
+    mode: val('#src-mode'),
+    label: val('#src-label'),
+    ssh_host: val('#src-host'),
+    ssh_port: Number(val('#src-port') || 22),
+    ssh_user: val('#src-user'),
+    auth: val('#src-auth'),
+    ssh_key: val('#src-key'),
+    ssh_password: $('#src-password')?.value || '',
+    container: val('#src-container'),
+    psql_path: val('#src-psql') || 'psql',
+    db_user: val('#src-db-user'),
+    db_name: val('#src-db-name'),
+    db_host: val('#src-db-host'),
+    db_port: Number(val('#src-db-port') || 0),
+    initial_days: Number(val('#src-initial-days') || 30),
+    timeout: Number(val('#src-timeout') || 120),
+  };
+}
+function bindSource() {
+  const form = $('#source-form');
+  if (!form) return;
+  const syncVisibility = () => {
+    const mode = $('#src-mode').value;
+    const auth = $('#src-auth').value;
+    $$('[data-src-ssh]').forEach(el => { el.hidden = mode === 'local_psql'; });
+    $$('[data-src-docker]').forEach(el => { el.hidden = mode !== 'ssh_docker'; });
+    $$('[data-src-key]').forEach(el => { el.hidden = auth !== 'key'; });
+    $$('[data-src-password]').forEach(el => { el.hidden = auth !== 'password'; });
+  };
+  $('#src-mode').addEventListener('change', syncVisibility);
+  $('#src-auth').addEventListener('change', syncVisibility);
+  syncVisibility();
+  const showResult = (ok, text) => {
+    const el = $('#src-test-result');
+    el.className = 'inline-result ' + (ok ? 'ok' : 'err');
+    el.textContent = text;
+  };
+  async function save(confirmRebuild) {
+    const btn = $('#src-save');
+    btn.disabled = true;
+    try {
+      const res = await postJSON('/api/source', { source: sourcePayload(), confirm_rebuild: !!confirmRebuild });
+      showResult(true, res.message || '已保存');
+      toast(res.message || '数据源已保存');
+      setTimeout(() => renderRoute(), 600);
+    } catch (e) {
+      const data = e.data || {};
+      if (data.requires_rebuild && !confirmRebuild) {
+        const ok = window.confirm('数据源发生变化。\n\n原数据源：' + (data.old_label || '未配置') + '\n新数据源：' + (data.new_label || '') + '\n\n保存后会清空本地镜像（当前 ' + fmtNum(data.local_count || 0) + ' 条）并重新全量同步。生产库不会被修改，但本地历史需要重新同步。\n\n确认切换吗？');
+        if (ok) return save(true);
+        showResult(false, '已取消切换');
+        return;
+      }
+      showResult(false, e.message);
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  form.addEventListener('submit', evt => { evt.preventDefault(); save(false); });
+  $('#src-test-btn').addEventListener('click', async evt => {
+    const btn = evt.currentTarget;
+    btn.disabled = true;
+    showResult(true, '连接中…');
+    try {
+      const res = await postJSON('/api/source/test', { source: sourcePayload() });
+      const p = res.probe || {};
+      showResult(true, '连接成功 · PostgreSQL ' + (p.server_version || '—') + ' · schema ' + (p.schema_fingerprint || '—') + ' · ' + (p.elapsed_ms || 0) + ' ms');
+    } catch (e) {
+      showResult(false, e.message);
+    } finally { btn.disabled = false; }
+  });
+}
 async function renderSettings() {
   const data = await api('/api/settings');
   state.settings = data.settings;
@@ -691,9 +843,10 @@ async function renderSettings() {
   const statusText = ai.enabled ? (ai.configured ? '已启用' : '配置不完整') : '未启用';
   $('#view').innerHTML = `<div class="fade settings-page">
     <div class="settings-head">
-      <div><div class="section-kicker">Workspace</div><h2>工作台设置</h2><p>账号、界面与 AI 模型接口。配置保存在本机，只影响观测台。</p></div>
+      <div><div class="section-kicker">Workspace</div><h2>工作台设置</h2><p>账号、界面、数据源与 AI 模型接口。配置只保存在本机。</p></div>
       <div class="settings-head-meta"><span class="status-pill ok">只读镜像</span><span>v${esc(s.system.app_version || '')}</span></div>
     </div>
+    ${sourceCardHTML(s)}
     <div class="settings-grid">
       <div class="stack">
         <section class="panel settings-card">
@@ -753,6 +906,7 @@ async function renderSettings() {
     </div>
   </div>`;
   bindSettings(s);
+  bindSource();
 }
 function bindSettings(s) {
   let selectedTheme = s.theme;
@@ -916,6 +1070,72 @@ async function runAI() {
   }
 }
 
+/* ---------------- diagnostics ---------------- */
+function diagColumns(cols) {
+  const names = Object.entries(cols || {});
+  if (!names.length) return '<span class="muted">未探测到列</span>';
+  return '<div class="schema-cols">' + names.map(([name, meta]) => '<span class="schema-col"><b>' + esc(name) + '</b><small>' + esc((meta && meta.type) || '') + '</small></span>').join('') + '</div>';
+}
+function diagSourceRow(label, value, mono) {
+  return '<div class="meta-row"><span>' + esc(label) + '</span><b' + (mono ? ' class="mono"' : '') + '>' + esc(value == null || value === '' ? '—' : value) + '</b></div>';
+}
+async function renderDiagnostics() {
+  const data = await api('/api/diagnostics');
+  const src = data.source || {};
+  const schema = data.schema || {};
+  const local = data.local || {};
+  const sync = data.sync || {};
+  const st = sourceStatus(src);
+  const warnings = data.warnings || [];
+  const runs = (sync.runs || []).map(run => {
+    const cls = run.status === 'success' ? 'ok' : run.status === 'error' ? 'err' : 'warn';
+    return '<tr><td class="mono">' + esc(fmtFull(run.finished_at || run.started_at)) + '</td><td><span class="status-pill ' + cls + '">' + esc(run.status || '—') + '</span></td><td>' + fmtNum(run.rows || 0) + '</td><td class="mono">' + esc(run.max_ts ? fmtFull(run.max_ts) : '—') + '</td><td class="diag-error" title="' + esc(run.error || '') + '">' + esc((run.error || '').slice(0, 120)) + '</td></tr>';
+  }).join('');
+  const types = (local.types || []).slice(0, 12).map(t => '<span class="chip">' + esc(t.name) + ' · ' + fmtNum(t.n) + '</span>').join('');
+  const actions = (local.actions || []).map(a => '<span class="chip">' + esc(a.name) + ' · ' + fmtNum(a.n) + '</span>').join('');
+  $('#view').innerHTML = '<div class="fade diagnostics-page">' +
+    '<div class="settings-head"><div><div class="section-kicker">Data source</div><h2>数据源诊断</h2><p>确认连接、只读会话、schema 兼容性与本地镜像状态。</p></div><div class="settings-head-meta"><button class="btn" id="diag-rebuild" type="button">重建本地镜像</button><span class="status-pill ' + st.cls + '">' + st.text + '</span><span>v' + esc(data.app_version || '') + '</span></div></div>' +
+    (warnings.length ? '<section class="panel diag-warnings"><div class="panel-head"><div><h2>需要注意</h2><p>不阻断使用，但会影响数据完整性或新鲜度</p></div><span class="status-pill warn">' + fmtNum(warnings.length) + ' 项</span></div><div class="panel-body"><ul class="caveat-list">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul></div></section>' : '') +
+    '<div class="grid grid-2">' +
+      '<section class="panel"><div class="panel-head"><div><h2>连接</h2><p>只读会话 · ' + esc(sourceModeName(src.mode)) + '</p></div><div class="panel-head-side"><button class="btn" id="diag-probe" type="button">重新探测 schema</button></div></div><div class="panel-body"><div class="meta-list">' +
+        diagSourceRow('名称', src.label) + diagSourceRow('SSH', src.ssh_host ? (src.ssh_user + '@' + src.ssh_host + ':' + src.ssh_port) : '—', true) + diagSourceRow('认证', src.auth === 'password' ? '密码（加密保存）' : '私钥') + diagSourceRow('SSH 私钥', src.ssh_key, true) + diagSourceRow('容器 / psql', src.mode === 'ssh_docker' ? ((src.container || 'safeline-pg') + ' / ' + (src.psql_path || 'psql')) : (src.psql_path || 'psql'), true) + diagSourceRow('数据库', src.db_user + ' @ ' + (src.db_host || '默认') + (src.db_port ? ':' + src.db_port : '') + ' / ' + src.db_name, true) + diagSourceRow('PostgreSQL', src.version || schema.server_version) + diagSourceRow('最近探测', src.tested_at ? fmtFull(src.tested_at) : '尚未探测') + diagSourceRow('数据源指纹', src.fingerprint, true) +
+      '</div></div></section>' +
+      '<section class="panel"><div class="panel-head"><div><h2>表结构</h2><p>schema 指纹 ' + esc(schema.fingerprint || src.schema_fingerprint || '—') + '</p></div></div><div class="panel-body"><div class="schema-block"><div class="schema-title"><b>mgt_detect_log_basic</b><span>' + esc(schema.tables && schema.tables.basic ? '存在' : '缺失') + '</span></div>' + diagColumns(schema.columns && schema.columns.basic) + '</div><div class="schema-block"><div class="schema-title"><b>mgt_detect_log_detail</b><span>' + esc(schema.tables && schema.tables.detail ? '存在' : '缺失') + '</span></div>' + diagColumns(schema.columns && schema.columns.detail) + '</div><div class="note-box">可选列缺失会自动填空，不阻塞同步；必需列缺失会拒绝连接。schema 指纹会随数据源保存；重新探测会更新。</div></div></section>' +
+    '</div>' +
+    '<div class="grid grid-2">' +
+      '<section class="panel"><div class="panel-head"><div><h2>本地镜像</h2><p>SQLite 只读镜像，不接触生产库</p></div></div><div class="panel-body"><div class="meta-list">' +
+        diagSourceRow('事件数', fmtNum(local.events || 0)) + diagSourceRow('数据区间', (local.min_ts ? fmtFull(local.min_ts) : '—') + ' 至 ' + (local.max_ts ? fmtFull(local.max_ts) : '—')) + diagSourceRow('最新事件', local.lag_seconds == null ? '等待同步' : fmtLag(local.lag_seconds)) + diagSourceRow('响应头覆盖', fmtNum(local.rsp_header_rows || 0) + ' 条 · ' + fmtPct(local.rsp_header_pct || 0)) + diagSourceRow('响应体覆盖', fmtNum(local.rsp_body_rows || 0) + ' 条 · ' + fmtPct(local.rsp_body_pct || 0)) + diagSourceRow('本地数据库', fmtBytes(local.db_bytes || 0), true) +
+      '</div><div class="chip-row">' + (types || '<span class="muted">暂无类型</span>') + '</div><div class="chip-row">' + (actions || '') + '</div></div></section>' +
+      '<section class="panel"><div class="panel-head"><div><h2>同步历史</h2><p>最近 12 次 · 失败会保留错误</p></div></div><div class="panel-body tight"><div class="table-scroll"><table class="logs diag-table"><thead><tr><th>时间</th><th>状态</th><th>行数</th><th>水位</th><th>错误</th></tr></thead><tbody>' + (runs || '<tr><td colspan="5" class="muted">暂无同步记录</td></tr>') + '</tbody></table></div></div></section>' +
+    '</div>' +
+    '<div class="note-box">工作台通过 SSH 进入雷池主机，以 <b>default_transaction_read_only=on</b> 会话执行 <b>COPY (SELECT …)</b>。它不会创建角色、索引、表或修改任何配置；生产数据库密码不会保存在工作台。</div>' +
+  '</div>';
+  const rebuild = $('#diag-rebuild');
+  if (rebuild) rebuild.addEventListener('click', async evt => {
+    const btn = evt.currentTarget;
+    if (!window.confirm('重建会清空本地镜像（' + fmtNum(local.events || 0) + ' 条事件及 AI 报告），然后从远端重新同步。\n\n生产库不会被修改。确认继续吗？')) return;
+    btn.disabled = true;
+    btn.textContent = '重建中…';
+    try {
+      const res = await postJSON('/api/source/rebuild', { confirm_rebuild: true });
+      toast(res.message || '本地镜像已清空');
+      await renderRoute();
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = '重建本地镜像'; }
+  });
+  const probe = $('#diag-probe');
+  if (probe) probe.addEventListener('click', async evt => {
+    const btn = evt.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '探测中…';
+    try {
+      const res = await postJSON('/api/diagnostics/probe', {});
+      toast(res.message || 'schema 已更新');
+      await renderRoute();
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = '重新探测 schema'; }
+  });
+}
 /* ---------------- router ---------------- */
 async function loadMeta() {
   try {
@@ -940,6 +1160,7 @@ async function renderRoute() {
     else if (state.route === 'logs') await renderLogsRoute();
     else if (state.route === 'rules') await renderRules();
     else if (state.route === 'settings') await renderSettings();
+    else if (state.route === 'diagnostics') await renderDiagnostics();
     else await renderAI();
   } catch (e) {
     if (e.message !== '登录已过期') view.innerHTML = errorHTML(e.message);
@@ -950,7 +1171,7 @@ async function renderRoute() {
   }
 }
 function routeFromPath() {
-  return ({ '/logs': 'logs', '/rules': 'rules', '/ai': 'ai', '/settings': 'settings' })[location.pathname] || 'overview';
+  return ({ '/logs': 'logs', '/rules': 'rules', '/ai': 'ai', '/settings': 'settings', '/diagnostics': 'diagnostics' })[location.pathname] || 'overview';
 }
 async function init() {
   state.route = routeFromPath();

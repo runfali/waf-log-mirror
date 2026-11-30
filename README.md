@@ -1,55 +1,111 @@
 # 雷池只读观测台（SafeLine Console）
 
-部署在 `10.200.0.5:18081` 的雷池 WAF 只读工作台。它不直连生产数据库（同步经 SSH + 只读查询），不在生产机上加角色、索引、vhost 或任何配置；生产 `10.5.0.61` 的 WAF 与源站运行不受影响。
+一个面向 [SafeLine 雷池 WAF](https://github.com/chaitin/SafeLine) 的只读观测工作台：把检测日志同步到一台独立的观测机，提供总览、攻击日志、规则分布、数据源诊断与可选的 AI 研判。
 
-当前版本 `1.2.0`：新增工作台设置（修改密码、日间/夜间主题、通用 OpenAI 兼容模型配置）与 AI 研判。生产数据仍然只读；设置、密码和 AI 报告只写本机 SQLite，不触碰生产。
+它不修改雷池数据库、不创建索引/角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
 
-## 1. 架构
+当前版本：**v1.3.0**
+
+## 1. 特性
+
+- **可配置数据源**：设置页填写 SSH / Docker / psql / 数据库参数，保存即生效；支持 SSH + Docker（雷池默认）、SSH + 主机 psql、本机 psql 三种方式。
+- **只读优先**：每个 psql 会话先执行 `SET default_transaction_read_only=on`、`statement_timeout`、`lock_timeout`；不发送任何写语句。
+- **schema 自适应**：从 `information_schema` 探测 `mgt_detect_log_basic` / `mgt_detect_log_detail`；必需列缺失时拒绝连接，可选列缺失时自动填空，雷池升级后通常无需改代码。
+- **完整请求上下文**：URL、方法、状态码、命中内容、请求体、请求头、响应头、响应体、位置与解码路径；详情抽屉按 event_id 查询。
+- **总览与检索**：KPI、小时/天趋势、攻击类型、站点与来源 Top、时间范围、站点/类型/风险/处置/来源/关键词筛选、分页与 CSV 导出。
+- **AI 研判（可选）**：兼容任意 OpenAI `chat/completions` 接口；只发送聚合统计，不发送请求体/头/payload；输出需人工复核。
+- **设置**：修改密码、日间/夜间/跟随系统主题、SSH 密码加密保存、数据源测试与切换、二次确认清空本地镜像。
+- **数据源诊断**：连接摘要、schema 指纹与列、缺失列提示、本地镜像覆盖、同步历史与告警。
+- **零第三方 Python 依赖**：标准库 `http.server` + `sqlite3`；本地 SVG 图表，无 CDN、无外部字体。
+
+## 2. 架构
 
 ```
-10.200.0.5 (console host)                     10.5.0.61 (production)
-┌──────────────────────────────┐              ┌─────────────────────────┐
-│ app.py  :18081               │              │ safeline-tengine :80/443│
-│   ├─ static SPA              │              │ safeline-pg             │
-│   ├─ /api/* JSON             │              │   └─ safeline-ce DB     │
-│   └─ /api/export CSV         │              │                         │
-│            │                 │   SSH (read) │                         │
-│            ▼                 │  ┌──────────►│ docker exec psql        │
-│ SQLite  /var/lib/.../        │  │           │   COPY (SELECT ...)     │
-│ safeline.db                  │  │           │   session is READ ONLY  │
-│            ▲                 │  │           │                         │
-│ sync.py  ──┴─────────────────┼──┘           └─────────────────────────┘
-│   every 5 min, incremental   │
+观测机（本工作台）                         雷池 WAF 主机
+┌──────────────────────────────┐          ┌──────────────────────────┐
+│ app.py  :18081               │          │ tengine :80/443          │
+│   ├─ static SPA              │          │ safeline-pg              │
+│   ├─ /api/* JSON             │          │   └─ safeline-ce DB      │
+│   └─ /api/export CSV         │          │                          │
+│            │                 │  SSH(只读) │                          │
+│            ▼                 │ ┌───────►│ docker exec psql         │
+│ SQLite /var/lib/.../        │ │        │   COPY (SELECT ...)      │
+│ safeline.db（本地镜像）      │ │        │   session READ ONLY      │
+│            ▲                 │ │        │                          │
+│ sync.py  ──┴─────────────────┼─┘        └──────────────────────────┘
+│   每 5 分钟增量同步           │
 └──────────────────────────────┘
 ```
 
-- **同步**：`sync.py` 通过 SSH 到 `10.5.0.61`，执行 `docker exec safeline-pg psql`；会话先 `SET default_transaction_read_only=on`，然后只发一条 `COPY (SELECT ...)`。不写生产表、不建索引、不改配置。
-- **增量**：以 `mgt_detect_log_basic.created_at` 为水位，每次回退 1 小时重叠窗口，按 `event_id` upsert，避免边界漏数。
-- **本地镜像**：SQLite WAL，`/var/lib/safeline-console/safeline.db`；服务只读查询本地库。
-- **凭据**：`/etc/safeline-console.env`（root:safeline-console 0640）；明文密码只写 `/root/safeline-console-credentials.txt`（0600）。
+- **同步**：`sync.py` 通过 SSH 到雷池主机，执行 `docker exec safeline-pg psql`（或配置的 psql 方式）；会话先设只读，再发一条 `COPY (SELECT ...)`。
+- **增量**：以 `created_at`（缺失时回退 `timestamp`）为水位，每次回退 1 小时重叠窗口，按 `event_id` upsert，避免边界漏数。
+- **本地镜像**：SQLite WAL，默认 `/var/lib/safeline-console/safeline.db`；页面只读 SQLite。
+- **凭据**：`/etc/safeline-console.env` 保存 `SECRET_KEY`、登录密码哈希等；SSH 密码用 `SECRET_KEY` 派生密钥加密后存本地 SQLite，页面只回显“已保存”。
 
-## 2. 部署
+## 3. 部署
 
-把整个目录传到 `10.200.0.5`，以 root 执行：
+要求：Linux、Python 3.9+、systemd、能 SSH 到雷池主机（或本机可直接执行 psql）。
 
 ```bash
-cd /root/safeline-console
+# 方式 A：首次安装时播种数据源（推荐）
+cd safeline-console
+WAF_HOST=10.0.0.10 SSH_USER=root bash deploy/install.sh
+
+# 方式 B：先安装，再在页面“设置 → 数据源”里填写
 bash deploy/install.sh
 ```
 
-前提：`10.200.0.5` 的 `/root/.ssh/id_rsa`（或 `id_ed25519`）已获 `root@10.5.0.61` 授权；安装脚本会把公钥材料复制给服务账号并做一次真实 SSH 校验。
+可选环境变量：
 
-脚本会：创建 systemd 服务账号、安装代码与单元、生成凭据、起 API、做首次同步、启用 5 分钟 timer。重复执行会更新代码，但保留现有 `/etc/safeline-console.env` 与密码。
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `PORT` | 18081 | 工作台监听端口 |
+| `WAF_HOST` | 空 | 雷池主机；为空则首次启动后由页面配置 |
+| `SSH_USER` | root | SSH 用户 |
+| `SSH_HOST` | `$SSH_USER@$WAF_HOST` | 完整 SSH 目标，可覆盖 |
+| `SSH_KEY` | 自动查找 | 首次播种时复制的私钥路径 |
+| `CONSOLE_HOST` | 自动探测 | 凭据文件/提示中的访问地址 |
+| `ALLOW_CIDRS` | RFC1918 + localhost | 允许访问工作台的网段 |
 
-## 3. 访问
+脚本会创建 `safeline-console` 系统账号、安装代码与 systemd 单元、生成登录凭据、启动 API、执行首次同步（若配置了 `WAF_HOST`），并启用 5 分钟 timer。重复执行会更新代码，保留现有 env、本地镜像和密码。
 
-- URL：`http://10.200.0.5:18081`
+## 4. 访问与首次配置
+
+- URL：`http://<console-host>:18081`
 - 账号：`admin`
-- 密码：见 `/root/safeline-console-credentials.txt`
-- 仅允许 RFC1918 内网与 localhost；登录失败 5 分钟内 8 次会临时限流。
-- 会话 Cookie：HttpOnly、SameSite=Lax、12 小时。
+- 初始密码：见 `/root/safeline-console-credentials.txt`（0600）
+- 仅允许 `ALLOW_CIDRS` 内的来源；登录失败 5 分钟内 8 次会临时限流；会话 12 小时。
 
-## 4. 运维
+首次登录后：
+
+1. 打开“设置 → 数据源”，选择连接方式并填写参数。
+2. 点“仅测试连接”确认只读会话与 schema；再点“测试并保存”。
+3. 若本地已有数据，切换数据源会二次确认并清空本地镜像、重新全量同步。
+4. “数据源诊断”可查看 schema 指纹、缺失列和同步历史。
+
+## 5. 数据源配置说明
+
+| 连接方式 | 适用场景 | 必填 |
+|---|---|---|
+| `ssh_docker` | 雷池用 Docker 部署（默认） | SSH 主机/用户/认证、容器名、DB 用户/库 |
+| `ssh_psql` | 雷池主机可直连 PostgreSQL | SSH 主机/用户/认证、psql 路径、DB 用户/库/主机/端口 |
+| `local_psql` | 工作台与 PostgreSQL 同机 | psql 路径、DB 用户/库/主机/端口 |
+
+- SSH 认证支持私钥或密码；密码加密入库，留空表示保留已保存密码。
+- 切换数据源必须二次确认；后端在 `sync.lock` 保护下清空 `events` / `sync_state` / `sync_runs` / `ai_reports`，并用 `secure_delete` + `VACUUM` 覆写旧页，避免旧请求内容残留。
+- 同步只读会话的 `statement_timeout` 默认 120 秒，可在页面调整；`lock_timeout` 固定 5 秒，避免阻塞生产。
+- 首次回溯默认 30 天，可在页面调整；后续走增量。
+
+## 6. 安全边界
+
+- **生产端**：只发 `SELECT` / `COPY (SELECT ...)`；不改表、索引、角色、防火墙、nginx 或 WAF 配置。
+- **工作台**：无修改雷池的写 API；设置、密码、AI 报告只写本机 SQLite。
+- **导出**：CSV 含 `payload` / `req_body` / `req_header` / `rsp_body` 等敏感字段，请按敏感数据处理。
+- **截断**：请求体 16 KB、响应体 16 KB、请求/响应头 4 KB、payload 8 KB、query/location 4/2 KB，避免镜像无界增长。
+- **密钥**：`SECRET_KEY` 为空时拒绝启动；修改它会导致已保存的 SSH 密码无法解密（需在设置页重新输入）。
+- **网络**：默认仅内网访问；如需 HTTPS，请在前置反向代理终止 TLS，工作台自身保持 HTTP。
+
+## 7. 运维
 
 ```bash
 systemctl status safeline-console.service
@@ -58,54 +114,66 @@ journalctl -u safeline-console.service -f
 journalctl -u safeline-console-sync.service -n 80 --no-pager
 curl -fsS http://127.0.0.1:18081/healthz
 
-# 手动触发同步（页面右上角也可）
+# 手动同步
 systemctl start safeline-console-sync.service
+```
 
-# 查看镜像行数与水位
+本地镜像检查：
+
+```bash
 runuser -u safeline-console -- python3 - <<'PY'
 import sqlite3
-c=sqlite3.connect('/var/lib/safeline-console/safeline.db')
-print(c.execute('select count(*), max(created_at) from events').fetchone())
-print(c.execute('select * from sync_runs order by id desc limit 3').fetchall())
+c = sqlite3.connect('/var/lib/safeline-console/safeline.db')
+print(c.execute('select count(*), min(created_at), max(created_at) from events').fetchone())
+print(c.execute('select id, started_at, finished_at, status, rows, error from sync_runs order by id desc limit 5').fetchall())
 PY
 ```
 
-## 5. 安全边界
+重置登录密码：登录后在“设置 → 账号安全”修改；忘记密码时删除 `settings` 表中的 `password_hash`，保留 `PASSWORD_HASH` 并重启服务，或用安装脚本重新生成 env（会清空本地密码覆盖）。
 
-- 生产端只读：`default_transaction_read_only=on` + `statement_timeout=30000`。
-- 只导出 22 列；请求体截断 16 KB、请求头 4 KB、payload 8 KB，避免镜像无界膨胀。
-- 工作台没有修改生产 WAF 的写 API；设置、密码和 AI 报告只写本机 SQLite，不写生产表、不改 WAF 配置。导出 CSV 会包含 payload / req_body / req_header，按敏感数据处理。
-- 生产 WAF 的 80/443、tengine、pg 均不改动；同步只跑 `SELECT`。
-- 不在 10.5.0.61 上新增数据库角色、索引、防火墙规则或 nginx 配置。
-
-## 5.1 设置与 AI 研判
-
-- 密码使用 PBKDF2-SHA256（260000 次迭代）保存；修改密码会递增会话版本，其他已登录会话立即失效。
-- 主题保存在本机 `settings` 表，同时写浏览器 `localStorage` 以避免首屏闪烁。
-- AI 模型支持任意 OpenAI 兼容的 `chat/completions` 接口；API Key 只以掩码回显，服务端保存于本机 SQLite。
-- AI 请求只发送聚合统计（事件数、类型、站点、来源 IP、规则与趋势），不发送请求体、请求头、payload 或 query string。
-- AI 报告是辅助结论，可能不准确；页面保留“不确定性”，报告仅保留最近 40 份。
-
-## 6. 数据口径
-
-- 攻击事件：`mgt_detect_log_basic`，请求上下文：`mgt_detect_log_detail`（按 `event_id` 一对一）。
-- 恶意 IP 情报命中：`mgt_rule_detect_log_basic`，是独立口径，不与攻击事件相加。
-- 处置统计取自事件的 action 字段，随 WAF 实际运行状态变化；工作台不写入、也不判断 WAF 模式，切到拦截后无需改代码。
-
-## 7. 故障排查
+## 8. 故障排查
 
 | 现象 | 先看 |
 |---|---|
-| 页面 502/无法打开 | `systemctl status safeline-console`；`journalctl -u safeline-console -n 80` |
-| 页面能开但无数据 | `systemctl status safeline-console-sync`；`journalctl -u safeline-console-sync -n 80` |
-| 同步报 SSH 失败 | 服务账号的 key：`runuser -u safeline-console -- env HOME=/opt/safeline-console ssh root@10.5.0.61 hostname` |
-| 同步报 psql 失败 | 生产容器是否 Up：`ssh root@10.5.0.61 'docker ps --filter name=safeline-pg'` |
+| 页面打不开 | `systemctl status safeline-console`；端口是否被占用 |
+| 有页面无数据 | `systemctl status safeline-console-sync`；“数据源诊断”的告警与同步历史 |
+| SSH 失败 | 服务账号能否 SSH：`runuser -u safeline-console -- env HOME=/opt/safeline-console ssh <user>@<host> hostname` |
+| psql 失败 | 容器是否 Up、`docker exec <container> psql -U <user> -d <db> -c 'select 1'` |
+| 数据源测试报“不是只读模式” | 连接串/代理是否改写了会话；工作台会拒绝非只读会话 |
+| schema 报必需字段缺失 | 目标库不像雷池检测日志表；确认库名/表名 |
 | 登录 403 | 来源 IP 是否在 `ALLOW_CIDRS`；`ss -ltnp | grep 18081` |
-| 导出中断 | 数据量大时用筛选缩小范围；CSV 为 chunked 流式输出 |
+| 导出中断 | 用筛选缩小范围；CSV 为 chunked 流式输出 |
 
-## 8. 设计说明
+## 9. HTTP API（均需登录 Cookie）
 
-- 零第三方 Python 依赖（标准库 http.server + sqlite3），避免目标机装包与供应链面。
-- 深色导航 + 可切换的浅色/深色内容区，KPI、趋势、类型 donut、站点/来源条形图，日志筛选/分页/详情抽屉，移动端折叠导航。
-- 所有图表为本地 SVG，无 CDN、无外部字体、无外链；CSP 仅允许同源脚本。
-- 同步与 API 分离：API 永不等待生产查询；同步失败不影响已有页面。
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/login` | `{username,password}` |
+| GET | `/api/overview` | 总览 |
+| GET | `/api/logs` | 日志筛选/分页 |
+| GET | `/api/log/<event_id>` | 事件详情 |
+| GET | `/api/meta` | 站点/类型/风险/主题/数据源摘要 |
+| GET | `/api/rules` | 规则与类型分布 |
+| GET | `/api/export` | CSV 流式导出 |
+| GET/POST | `/api/settings` | 主题与 AI 配置 |
+| POST | `/api/settings/password` | 修改密码 |
+| POST | `/api/source/test` | 测试数据源（不保存） |
+| POST | `/api/source` | 保存数据源；切换需 `confirm_rebuild=true` |
+| POST | `/api/source/rebuild` | 清空本地镜像并重新同步（需 `confirm_rebuild=true`） |
+| GET | `/api/diagnostics` | 诊断摘要 |
+| POST | `/api/diagnostics/probe` | 重新探测 schema |
+| POST | `/api/sync` | 触发同步 |
+| GET | `/api/sync/status` | 同步状态 |
+| POST | `/api/ai/test` `/api/ai/analyze` | AI 测试/研判 |
+| GET | `/api/ai/latest` | 最近研判 |
+
+## 10. 已知边界
+
+- 只适配 SafeLine 的 `mgt_detect_log_basic` / `mgt_detect_log_detail` 结构，不做任意 PostgreSQL 表的 ETL。
+- 不同雷池版本字段可能增减；工作台按列存在性兼容，但不会推断未知字段语义。
+- 本地镜像是观测副本，不替代雷池自身的审计与告警；删除本地库不会影响生产。
+- AI 输出可能不准确，页面保留“不确定性”，请人工复核。
+
+## 11. 许可证
+
+本工作台代码以 MIT 许可证发布。SafeLine 本身是独立项目，遵循其 GPL-3.0 许可证；本项目不包含 SafeLine 源码。

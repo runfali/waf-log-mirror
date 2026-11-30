@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#061a25">
 <title>登录 · 雷池观测台</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/style.css?v=20261130b">
+<link rel="stylesheet" href="/static/style.css?v=20261201c">
 </head>
 <body>
 <div class="login-page">
@@ -19,7 +19,7 @@
     </div>
 
     <div class="login-copy">
-      <div class="kicker">Production observability</div>
+      <div class="kicker">SafeLine observability</div>
       <h1>看清每一次攻击，<br><em>不打扰</em>每一条业务。</h1>
       <p>雷池 WAF 的只读观测工作台。攻击事件、来源、规则与请求上下文，在一个安静的地方被整理清楚。</p>
       <div class="login-points">
@@ -29,7 +29,7 @@
         </div>
         <div class="login-point">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
-          <span><b>逐条上下文，而不是一个数字</b>URL、方法、状态码、命中内容、请求体与请求头。</span>
+          <span><b>逐条上下文，而不是一个数字</b>URL、方法、状态码、命中内容，以及请求/响应头与请求/响应体。</span>
         </div>
         <div class="login-point">
           <span class="ico"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="1.6"/><path d="M12 7v5l3 2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
@@ -38,7 +38,7 @@
       </div>
     </div>
 
-    <div class="login-foot"><span>Internal · Read-only mirror</span><span>10.5.0.61 → 10.200.0.5</span></div>
+    <div class="login-foot"><span>Read-only mirror</span><span>PostgreSQL → SQLite</span></div>
   </section>
 
   <section class="login-side">
@@ -66,12 +66,12 @@
       </form>
       <div class="login-note">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3l7 3v5.2c0 4.5-2.9 8.3-7 9.8-4.1-1.5-7-5.3-7-9.8V6l7-3z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-        <span>会话 12 小时有效。连续 8 次失败将临时限制登录。生产数据只读，账号与模型配置仅保存在本机。</span>
+        <span>会话 12 小时有效。连续 8 次失败将临时限制登录。远端数据只读，账号与模型配置仅保存在本机。</span>
       </div>
-      <div class="login-meta">SafeLine Console · v1.2.0</div>
+      <div class="login-meta">SafeLine Console · v1.3.0</div>
     </div>
   </section>
 </div>
-<script src="/static/login.js?v=20261130b"></script>
+<script src="/static/login.js?v=20261201c"></script>
 </body>
 </html>

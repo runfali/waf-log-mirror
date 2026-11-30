@@ -24,14 +24,23 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # local Windows preview; the server target is Linux
+    fcntl = None
+
 import config
+import crypto
+import source
 from config import ACTION_NAMES, ATTACK_TYPES, RISK_NAMES, rule_label, type_name
-from store import all_settings, connect, ensure_settings, get_setting, init_db, prune_ai_reports, set_setting
+from store import (all_settings, connect, ensure_settings, get_setting, init_db,
+                   prune_ai_reports, reset_mirror, set_setting)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 LOG = logging.getLogger("safeline-console")
@@ -45,6 +54,7 @@ LAST_SYNC_TRIGGER = 0.0
 AI_LOCK = threading.Lock()
 AI_LAST = 0.0
 AI_LAST_USER = ""
+SOURCE_LOCK = threading.Lock()
 THEMES = ("light", "dark", "system")
 SETTINGS_DEFAULTS = {
     "theme": "light",
@@ -256,6 +266,188 @@ def _sync_info(conn):
         "running": bool(latest and latest.get("status") == "running"),
     }
 
+def _source_schema(raw: dict) -> dict:
+    try:
+        data = json.loads(raw.get("source_schema_json", "") or "{}")
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _source_summary(conn) -> dict:
+    raw = all_settings(conn)
+    cfg = source.from_settings(raw)
+    data = source.public(cfg, raw)
+    schema = _source_schema(raw)
+    data["fingerprint"] = raw.get("source_fingerprint", "") or source.fingerprint(cfg)
+    data["schema_fingerprint"] = schema.get("fingerprint", "")
+    data["schema_warnings"] = schema.get("warnings", [])
+    data["schema_tables"] = schema.get("tables", {})
+    return data
+
+
+def _source_merge(conn, body: dict):
+    """Merge a UI source payload with saved values, without ever logging secrets."""
+    raw = all_settings(conn)
+    saved = source.from_settings(raw)
+    payload = body.get("source") if isinstance(body.get("source"), dict) else body
+    cfg = dict(saved)
+    text_fields = ("mode", "label", "ssh_host", "ssh_user", "auth", "ssh_key", "container",
+                   "db_user", "db_name", "psql_path", "db_host")
+    int_fields = ("ssh_port", "db_port", "initial_days", "timeout")
+    for key in text_fields:
+        if key in payload:
+            cfg[key] = str(payload.get(key) or "").strip()
+    for key in int_fields:
+        if key in payload:
+            cfg[key] = _int(payload.get(key), cfg.get(key, 0))
+    new_password = False
+    password = payload.get("ssh_password")
+    if password is not None and str(password) != "":
+        cfg["ssh_password"] = str(password)[:500]
+        new_password = True
+    identity_changed = source.fingerprint(cfg) != source.fingerprint(saved)
+    if cfg.get("auth") == "password":
+        if identity_changed and not new_password:
+            cfg["ssh_password"] = ""
+        elif not new_password:
+            cfg["ssh_password"] = saved.get("ssh_password", "")
+    else:
+        cfg["ssh_password"] = ""
+    return cfg, raw, new_password, identity_changed
+
+
+def _settings_write(conn, pairs: dict) -> None:
+    now = int(time.time())
+    conn.executemany(
+        "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        [(key, str(value), now) for key, value in pairs.items()],
+    )
+    conn.commit()
+
+
+def _save_source_settings(conn, cfg: dict, probe: dict, new_password: bool) -> None:
+    pairs = source.to_settings(cfg)
+    pairs["source_fingerprint"] = source.fingerprint(cfg)
+    pairs["source_schema_json"] = json.dumps(probe["schema"], ensure_ascii=False, sort_keys=True)
+    pairs["source_version"] = str(probe.get("server_version", ""))
+    pairs["source_tested_at"] = str(int(time.time()))
+    if cfg.get("auth") == "password" and new_password:
+        pairs["source_ssh_password_enc"] = crypto.encrypt(cfg.get("ssh_password", ""))
+    elif cfg.get("auth") != "password":
+        pairs["source_ssh_password_enc"] = ""
+    _settings_write(conn, pairs)
+
+
+@contextmanager
+def _sync_guard():
+    """Hold the same lock sync.py uses while we clear or swap the local mirror."""
+    if fcntl is None:
+        yield True
+        return
+    handle = open(config.DATA_DIR / "sync.lock", "a+")
+    acquired = False
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired = True
+        except BlockingIOError:
+            acquired = False
+        yield acquired
+    finally:
+        if acquired:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+            except Exception:
+                pass
+        handle.close()
+
+
+def _diagnostics(conn) -> dict:
+    raw = all_settings(conn)
+    cfg = source.from_settings(raw)
+    schema = _source_schema(raw)
+    stats = conn.execute(
+        "SELECT COUNT(*) n, MIN(created_at) min_ts, MAX(created_at) max_ts, "
+        "COALESCE(SUM(CASE WHEN rsp_header IS NOT NULL AND rsp_header != '' THEN 1 ELSE 0 END),0) rsp_header_n, "
+        "COALESCE(SUM(CASE WHEN rsp_body IS NOT NULL AND rsp_body != '' THEN 1 ELSE 0 END),0) rsp_body_n "
+        "FROM events"
+    ).fetchone()
+    n = stats["n"] or 0
+    types = [dict(r) for r in conn.execute(
+        "SELECT attack_type, COUNT(*) n FROM events GROUP BY attack_type ORDER BY n DESC LIMIT 20"
+    )]
+    for item in types:
+        item["name"] = type_name(item.get("attack_type"))
+    actions = [dict(r) for r in conn.execute(
+        "SELECT action, COUNT(*) n FROM events GROUP BY action"
+    )]
+    for item in actions:
+        item["name"] = ACTION_NAMES.get(_int(item.get("action")), "未知")
+    runs = [dict(r) for r in conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 12")]
+    last_success = conn.execute(
+        "SELECT * FROM sync_runs WHERE status='success' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    last_state = conn.execute("SELECT value FROM sync_state WHERE key='last_ts'").fetchone()
+    fp_state = conn.execute("SELECT value FROM sync_state WHERE key='source_fp'").fetchone()
+    state = {
+        "last_ts": _int(last_state["value"], 0) if last_state else 0,
+        "source_fp": fp_state["value"] if fp_state else "",
+    }
+    current_fp = source.fingerprint(cfg)
+    warnings = []
+    if not source.configured(cfg):
+        warnings.append("数据源尚未配置。请在设置页填写连接方式与凭据。")
+    if not schema:
+        warnings.append("尚未探测远端表结构。保存数据源或点击“重新探测”会生成 schema 指纹。")
+    else:
+        warnings.extend(schema.get("warnings", []))
+    if runs and runs[0].get("status") == "error":
+        warnings.append("最近一次同步失败：" + str(runs[0].get("error") or "")[:300])
+    if raw.get("source_fingerprint") and raw.get("source_fingerprint") != current_fp:
+        warnings.append("当前保存的数据源指纹与配置不一致，请重新保存。")
+    if state["source_fp"] and state["source_fp"] != current_fp:
+        warnings.append("本地镜像来自另一个数据源，请在设置页重建后再同步。")
+    if n == 0:
+        warnings.append("本地镜像为空。")
+    else:
+        max_ts = stats["max_ts"]
+        lag = int(time.time()) - max_ts if max_ts else None
+        if lag is not None and lag > 900:
+            warnings.append("本地镜像最新事件落后约 %s 分钟。" % max(1, lag // 60))
+    try:
+        db_bytes = os.path.getsize(config.DB_PATH)
+    except Exception:
+        db_bytes = 0
+    return {
+        "ok": True,
+        "readonly": True,
+        "app_version": config.APP_VERSION,
+        "source": _source_summary(conn),
+        "schema": schema,
+        "local": {
+            "events": n,
+            "min_ts": stats["min_ts"],
+            "max_ts": stats["max_ts"],
+            "lag_seconds": (int(time.time()) - stats["max_ts"]) if stats["max_ts"] else None,
+            "rsp_header_rows": stats["rsp_header_n"] or 0,
+            "rsp_body_rows": stats["rsp_body_n"] or 0,
+            "rsp_header_pct": round((stats["rsp_header_n"] or 0) * 100.0 / n, 2) if n else 0,
+            "rsp_body_pct": round((stats["rsp_body_n"] or 0) * 100.0 / n, 2) if n else 0,
+            "db_bytes": db_bytes,
+            "types": types,
+            "actions": actions,
+        },
+        "sync": {
+            "state": state,
+            "runs": runs,
+            "last_success": dict(last_success) if last_success else None,
+        },
+        "warnings": warnings,
+    }
+
+
 def _mask_key(value: str) -> str:
     value = (value or "").strip()
     if not value:
@@ -305,6 +497,7 @@ def _public_settings(conn) -> dict:
             "api_key_set": bool(ai["api_key"]),
             "api_key_masked": _mask_key(ai["api_key"]),
         },
+        "source": _source_summary(conn),
         "system": {
             "app_version": config.APP_VERSION,
             "readonly": True,
@@ -517,7 +710,7 @@ def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
     return content, data
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "SafeLineConsole/1.2.0"
+    server_version = "SafeLineConsole/1.3.0"
     sys_version = ""
     protocol_version = "HTTP/1.1"
 
@@ -621,7 +814,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/static/"):
             return self._serve_static(path)
-        if path in ("/", "/logs", "/rules", "/ai", "/settings"):
+        if path in ("/", "/logs", "/rules", "/ai", "/settings", "/diagnostics"):
             if not self._cookie_user():
                 return self._redirect("/login")
             return self._serve_page("index.html")
@@ -644,6 +837,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._rules(conn)
                 if path == "/api/settings":
                     return self._json(200, {"settings": _public_settings(conn)})
+                if path == "/api/diagnostics":
+                    return self._json(200, _diagnostics(conn))
                 if path == "/api/ai/latest":
                     return self._ai_latest(conn)
                 if path == "/api/sync/status":
@@ -681,6 +876,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._trigger_sync()
         if path == "/api/settings":
             return self._settings_save(user)
+        if path == "/api/source/test":
+            return self._source_test()
+        if path == "/api/source":
+            return self._source_save()
+        if path == "/api/source/rebuild":
+            return self._source_rebuild()
+        if path == "/api/diagnostics/probe":
+            return self._diagnostics_probe()
         if path == "/api/settings/password":
             return self._password_change(user)
         if path == "/api/ai/test":
@@ -723,21 +926,7 @@ class Handler(BaseHTTPRequestHandler):
         ATTEMPTS.pop(ip, None)
         return self._json(200, {"ok": True}, {"Set-Cookie": _session_cookie(username, version)})
 
-    def _trigger_sync(self):
-        global LAST_SYNC_TRIGGER
-        now = time.time()
-        if now - LAST_SYNC_TRIGGER < 20:
-            return self._json(202, {"ok": True, "message": "同步任务已在运行"})
-        try:
-            conn = connect()
-            try:
-                info = _sync_info(conn)
-            finally:
-                conn.close()
-            if info["running"]:
-                return self._json(202, {"ok": True, "message": "同步任务正在运行"})
-        except Exception:
-            pass
+    def _spawn_sync(self):
         env = os.environ.copy()
         env["SAFELINE_DATA_DIR"] = str(config.DATA_DIR)
         subprocess.Popen(
@@ -745,8 +934,158 @@ class Handler(BaseHTTPRequestHandler):
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+
+    def _trigger_sync(self, force=False):
+        global LAST_SYNC_TRIGGER
+        now = time.time()
+        if not force and now - LAST_SYNC_TRIGGER < 20:
+            return self._json(202, {"ok": True, "message": "同步任务已在运行"})
+        try:
+            conn = connect()
+            try:
+                raw = all_settings(conn)
+                if not source.configured(source.from_settings(raw)):
+                    return self._json(400, {"ok": False, "message": "数据源尚未配置，请先在设置页填写"})
+                info = _sync_info(conn)
+            finally:
+                conn.close()
+            if info["running"]:
+                return self._json(202, {"ok": True, "message": "同步任务正在运行"})
+        except Exception:
+            pass
+        self._spawn_sync()
         LAST_SYNC_TRIGGER = now
         return self._json(202, {"ok": True, "message": "同步已开始"})
+
+    def _source_test(self):
+        body = self._read_body()
+        if not isinstance(body, dict):
+            return self._json(400, {"ok": False, "message": "请求格式不正确"})
+        if not SOURCE_LOCK.acquire(blocking=False):
+            return self._json(429, {"ok": False, "message": "已有数据源测试或保存操作，请稍后再试"})
+        conn = connect()
+        try:
+            cfg, raw, _, _ = _source_merge(conn, body)
+            errors = source.validate(cfg)
+            if errors:
+                return self._json(400, {"ok": False, "message": "；".join(errors)})
+            probe = source.inspect(cfg)
+            pub = source.public(cfg, raw)
+            pub["schema_fingerprint"] = probe.get("schema_fingerprint", "")
+            pub["schema_warnings"] = probe.get("warnings", [])
+            return self._json(200, {
+                "ok": True,
+                "message": "连接成功，远端会话为只读模式",
+                "probe": probe,
+                "source": pub,
+            })
+        except source.SourceError as exc:
+            return self._json(400, {"ok": False, "message": str(exc)[:1200]})
+        except Exception as exc:
+            LOG.exception("source test failed")
+            return self._json(500, {"ok": False, "message": "测试失败：%s" % str(exc)[:300]})
+        finally:
+            conn.close()
+            SOURCE_LOCK.release()
+
+    def _source_save(self):
+        body = self._read_body()
+        if not isinstance(body, dict):
+            return self._json(400, {"ok": False, "message": "请求格式不正确"})
+        if not SOURCE_LOCK.acquire(blocking=False):
+            return self._json(429, {"ok": False, "message": "已有数据源测试或保存操作，请稍后再试"})
+        conn = connect()
+        try:
+            cfg, raw, new_password, changed = _source_merge(conn, body)
+            errors = source.validate(cfg)
+            if errors:
+                return self._json(400, {"ok": False, "message": "；".join(errors)})
+            if changed and not bool(body.get("confirm_rebuild")):
+                count = conn.execute("SELECT COUNT(*) n FROM events").fetchone()["n"]
+                return self._json(409, {
+                    "ok": False,
+                    "requires_rebuild": True,
+                    "message": "数据源发生变化，保存会清空本地镜像并重新全量同步。确认后再次提交。",
+                    "old_label": source.label(source.from_settings(raw)),
+                    "new_label": source.label(cfg),
+                    "local_count": count,
+                })
+            probe = source.inspect(cfg)
+            if changed:
+                with _sync_guard() as acquired:
+                    if not acquired:
+                        return self._json(409, {"ok": False, "message": "同步任务正在运行，请稍后再切换数据源"})
+                    old_source = {key: raw.get(key, "") for key in source.SOURCE_KEYS}
+                    _save_source_settings(conn, cfg, probe, new_password)
+                    try:
+                        reset_mirror(conn)
+                    except Exception:
+                        _settings_write(conn, old_source)
+                        raise
+            else:
+                _save_source_settings(conn, cfg, probe, new_password)
+            pub = _source_summary(conn)
+            self._spawn_sync()
+            return self._json(200, {
+                "ok": True,
+                "message": "数据源已保存，同步已开始" if changed else "数据源已保存，正在校验增量",
+                "rebuilt": bool(changed),
+                "source": pub,
+            })
+        except source.SourceError as exc:
+            return self._json(400, {"ok": False, "message": str(exc)[:1200]})
+        except Exception as exc:
+            LOG.exception("source save failed")
+            return self._json(500, {"ok": False, "message": "保存失败：%s" % str(exc)[:300]})
+        finally:
+            conn.close()
+            SOURCE_LOCK.release()
+
+    def _source_rebuild(self):
+        body = self._read_body()
+        if not isinstance(body, dict) or not body.get("confirm_rebuild"):
+            return self._json(400, {"ok": False, "message": "需要确认后才会重建本地镜像"})
+        if not SOURCE_LOCK.acquire(blocking=False):
+            return self._json(429, {"ok": False, "message": "已有数据源操作，请稍后再试"})
+        conn = connect()
+        try:
+            raw = all_settings(conn)
+            cfg = source.from_settings(raw)
+            if not source.configured(cfg):
+                return self._json(400, {"ok": False, "message": "数据源尚未配置"})
+            with _sync_guard() as acquired:
+                if not acquired:
+                    return self._json(409, {"ok": False, "message": "同步任务正在运行，请稍后再重建"})
+                reset_mirror(conn)
+            self._spawn_sync()
+            return self._json(200, {"ok": True, "message": "本地镜像已清空，正在重新同步"})
+        except Exception as exc:
+            LOG.exception("mirror rebuild failed")
+            return self._json(500, {"ok": False, "message": "重建失败：%s" % str(exc)[:300]})
+        finally:
+            conn.close()
+            SOURCE_LOCK.release()
+
+    def _diagnostics_probe(self):
+        if not SOURCE_LOCK.acquire(blocking=False):
+            return self._json(429, {"ok": False, "message": "已有数据源操作，请稍后再试"})
+        conn = connect()
+        try:
+            raw = all_settings(conn)
+            cfg = source.from_settings(raw)
+            if not source.configured(cfg):
+                return self._json(400, {"ok": False, "message": "数据源尚未配置"})
+            probe = source.inspect(cfg)
+            _save_source_settings(conn, cfg, probe, False)
+            return self._json(200, {"ok": True, "message": "schema 已重新探测", "diagnostics": _diagnostics(conn)})
+        except source.SourceError as exc:
+            return self._json(400, {"ok": False, "message": str(exc)[:1200]})
+        except Exception as exc:
+            LOG.exception("schema probe failed")
+            return self._json(500, {"ok": False, "message": "探测失败：%s" % str(exc)[:300]})
+        finally:
+            conn.close()
+            SOURCE_LOCK.release()
 
     def _settings_save(self, user):
         body = self._read_body()
@@ -1017,6 +1356,7 @@ class Handler(BaseHTTPRequestHandler):
             "range": dict(bounds) if bounds else {},
             "theme": get_setting(conn, "theme", "light"),
             "app_version": config.APP_VERSION,
+            "source": _source_summary(conn),
             "sync": _sync_info(conn),
         })
 
@@ -1071,8 +1411,8 @@ class Handler(BaseHTTPRequestHandler):
         query = (
             "SELECT event_id, created_at, host, src_ip, country, province, city, asn_org, "
             "attack_type, risk_level, action, rule_id, policy_name, method, status_code, "
-            "url_path, query_string, payload, req_body, req_header, location, decode_path "
-            "FROM events WHERE " + where + " ORDER BY created_at DESC, event_id DESC"
+            "url_path, query_string, payload, req_body, req_header, rsp_header, rsp_body, "
+            "location, decode_path FROM events WHERE " + where + " ORDER BY created_at DESC, event_id DESC"
         )
         filename = "safeline-logs-" + datetime.now(TZ).strftime("%Y%m%d-%H%M") + ".csv"
         self.send_response(200)
@@ -1085,7 +1425,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         header = ["时间", "站点", "来源 IP", "国家", "省", "市", "ASN/运营商", "攻击类型", "风险",
                   "处置", "规则 ID", "策略", "方法", "状态码", "URL", "Query", "命中内容",
-                  "请求体", "请求头", "位置", "解码路径", "Event ID"]
+                  "请求体", "请求头", "响应头", "响应体", "位置", "解码路径", "Event ID"]
         try:
             self._write_chunk(("\ufeff" + self._csv_line(header)).encode("utf-8"))
             for row in conn.execute(query, args):
@@ -1095,8 +1435,8 @@ class Handler(BaseHTTPRequestHandler):
                     row["asn_org"], type_name(row["attack_type"]), RISK_NAMES.get(row["risk_level"], "未知"),
                     ACTION_NAMES.get(row["action"], "未知"), row["rule_id"], row["policy_name"],
                     row["method"], row["status_code"], row["url_path"], row["query_string"],
-                    row["payload"], row["req_body"], row["req_header"], row["location"],
-                    row["decode_path"], row["event_id"],
+                    row["payload"], row["req_body"], row["req_header"], row["rsp_header"],
+                    row["rsp_body"], row["location"], row["decode_path"], row["event_id"],
                 ]
                 self._write_chunk(self._csv_line(values).encode("utf-8", "replace"))
             self.wfile.write(b"0\r\n\r\n")
@@ -1113,9 +1453,6 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(("%X\r\n" % len(data)).encode("ascii") + data + b"\r\n")
 
 def main():
-    if not config.PASSWORD_HASH:
-        LOG.error("PASSWORD_HASH is empty; set /etc/safeline-console.env")
-        return 2
     if not config.SECRET_KEY:
         LOG.error("SECRET_KEY is empty; set /etc/safeline-console.env")
         return 2
@@ -1123,7 +1460,11 @@ def main():
     try:
         init_db(conn)
         ensure_settings(conn, SETTINGS_DEFAULTS)
+        source.seed_settings(conn)
         if not get_setting(conn, "password_hash", ""):
+            if not config.PASSWORD_HASH:
+                LOG.error("PASSWORD_HASH is empty and no password exists in the local DB")
+                return 2
             set_setting(conn, "password_hash", config.PASSWORD_HASH)
     finally:
         conn.close()

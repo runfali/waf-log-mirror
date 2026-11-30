@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS events (
     attack_type INTEGER, risk_level INTEGER, action INTEGER, rule_id TEXT,
     policy_name TEXT, url_path TEXT, ja4_fingerprint TEXT, method TEXT,
     status_code INTEGER, query_string TEXT, payload TEXT, req_body TEXT,
-    req_header TEXT, location TEXT, decode_path TEXT
+    req_header TEXT, rsp_header TEXT, rsp_body TEXT, location TEXT, decode_path TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_host ON events(host);
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     status TEXT NOT NULL,
     rows INTEGER NOT NULL DEFAULT 0,
     max_ts INTEGER,
+    source_fp TEXT,
     error TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (
@@ -57,8 +58,17 @@ def connect() -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(%s)" % table)}
+    if column not in columns:
+        conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, decl))
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    # 旧版镜像升级：补齐响应字段与数据源指纹，不重建已有数据。
+    _ensure_column(conn, "events", "rsp_header", "TEXT")
+    _ensure_column(conn, "events", "rsp_body", "TEXT")
+    _ensure_column(conn, "sync_runs", "source_fp", "TEXT")
     conn.commit()
     try:
         os.chmod(DB_PATH, 0o600)
@@ -99,6 +109,30 @@ def ensure_settings(conn, defaults: dict) -> None:
 
 def all_settings(conn) -> dict:
     return {row["key"]: row["value"] for row in conn.execute("SELECT key,value FROM settings")}
+
+def reset_mirror(conn: sqlite3.Connection) -> None:
+    """Clear the local mirror only; never touches the remote WAF.
+
+    AI reports are derived from the old mirror and must not survive a source
+    switch.  secure_delete + VACUUM overwrite freed pages so payloads and
+    request/response bodies are not recoverable from the SQLite file.
+    """
+    try:
+        conn.execute("PRAGMA secure_delete=ON")
+    except sqlite3.Error:
+        pass
+    conn.execute("DELETE FROM events")
+    conn.execute("DELETE FROM sync_state")
+    conn.execute("DELETE FROM sync_runs")
+    conn.execute("DELETE FROM ai_reports")
+    conn.commit()
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("VACUUM")
+    except sqlite3.Error:
+        # secure_delete already zeroed deleted cells; a later checkpoint will
+        # finish the job if a reader briefly holds the database.
+        pass
 
 def prune_ai_reports(conn, keep: int = 40) -> None:
     conn.execute(

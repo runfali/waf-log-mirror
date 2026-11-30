@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+safeline-console.env
+node_modules/
+.playwright-mcp/

@@ -456,6 +456,53 @@ details.raw pre{border:0;border-top:1px solid var(--line);border-radius:0;max-he
 .login-note svg{width:12px;height:12px;flex:0 0 12px;margin-top:2px;color:#9db3bd}
 .login-meta{margin-top:28px;text-align:center;font-size:9.5px;color:#a4b6bf;letter-spacing:.03em}
 
+
+/* ---------- data source settings ---------- */
+.source-card{margin-bottom:18px}
+.source-card .panel-body{padding-top:14px}
+.source-group{padding:13px 14px 3px;border:1px solid var(--line-soft);border-radius:var(--r-sm);background:#f8fbfc;margin:2px 0 14px}
+.source-status{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)}
+.settings-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}
+.settings-actions .field-help{margin-left:2px}
+.source-card .field[hidden],.source-card [data-src-ssh][hidden],.source-card [data-src-key][hidden],.source-card [data-src-password][hidden],.source-card [data-src-docker][hidden]{display:none!important}
+.source-card .status-pill{white-space:nowrap}
+html[data-theme="dark"] .source-group{background:#0b222c;border-color:#1d3742}
+
+/* ---------- diagnostics ---------- */
+.diagnostics-page{display:flex;flex-direction:column;gap:16px}
+.diagnostics-page .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.diagnostics-page .panel{margin:0}
+.diagnostics-page .panel-head{align-items:flex-start}
+.diagnostics-page .panel-body{padding-top:10px}
+.panel-body.tight{padding:0}
+.diag-warnings{border-color:#eedcba;background:linear-gradient(180deg,#fffdf8,#fff)}
+.diag-warnings .panel-head{border-bottom-color:#f2e6cf}
+.diag-warnings .caveat-list{color:#7d642f}
+.schema-block{margin-bottom:14px}
+.schema-block:last-of-type{margin-bottom:6px}
+.schema-title{display:flex;align-items:center;gap:8px;margin-bottom:7px;font-size:11.5px}
+.schema-title b{font-weight:650;color:var(--ink-2)}
+.schema-title span{font-size:9px;color:var(--faint);border:1px solid var(--line);border-radius:20px;padding:0 6px}
+.schema-cols{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px}
+.schema-col{display:flex;align-items:baseline;gap:5px;padding:4px 7px;border-radius:5px;background:#f6fafb;border:1px solid #eef4f6;min-width:0}
+.schema-col b{font-size:9.5px;font-weight:600;color:#3f6874;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.schema-col small{font-size:8.5px;color:var(--faint);margin-left:auto;flex:0 0 auto}
+.chip-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.diag-table{margin:0}
+.diag-table th{position:sticky;top:0;background:var(--card);font-size:9.5px;white-space:nowrap}
+.diag-table td{padding:8px 9px;font-size:10px;vertical-align:top}
+.diag-table td.diag-error{max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--coral)}
+.diag-table .status-pill{font-size:9px}
+.mono{font-family:var(--mono);font-size:10px}
+.muted{color:var(--faint)}
+html[data-theme="dark"] .diag-warnings{background:#241f12;border-color:#4a3c20}
+html[data-theme="dark"] .diag-warnings .panel-head{border-bottom-color:#4a3c20}
+html[data-theme="dark"] .diag-warnings .caveat-list{color:#d9c28d}
+html[data-theme="dark"] .schema-col{background:#0b222c;border-color:#1d3742}
+html[data-theme="dark"] .schema-col b{color:#9db6c0}
+html[data-theme="dark"] .diag-table th{background:var(--card)}
+@media (max-width:980px){.diagnostics-page .grid-2{grid-template-columns:1fr}.source-status{align-items:flex-start;flex-direction:column}.settings-actions{align-items:flex-start;flex-direction:column}}
+
 /* ---------- responsive ---------- */
 @media (max-width:1260px){
   .kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
