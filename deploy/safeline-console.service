@@ -1,0 +1,32 @@
+[Unit]
+Description=SafeLine read-only observation console
+Documentation=file:/opt/safeline-console/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=safeline-console
+Group=safeline-console
+WorkingDirectory=/opt/safeline-console
+EnvironmentFile=/etc/safeline-console.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/safeline-console/app.py
+Restart=always
+RestartSec=3
+TimeoutStopSec=12
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/safeline-console
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

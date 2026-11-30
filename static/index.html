@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#061a25">
+<title>雷池观测台 · SafeLine</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<script src="/static/theme-init.js?v=20261130i"></script>
+<link rel="stylesheet" href="/static/style.css?v=20261130i">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="/" aria-label="雷池观测台首页">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M12 3l7 3v5.2c0 4.5-2.9 8.3-7 9.8-4.1-1.5-7-5.3-7-9.8V6l7-3z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.8 12.1l2.1 2.1 4.4-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+      <span><strong>SafeLine</strong><span>雷池观测台</span></span>
+    </a>
+
+    <nav class="nav" aria-label="主导航">
+      <div class="nav-label">Observability</div>
+      <a class="nav-item" href="/" data-nav="overview">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M4 13h6V4H4v9zm0 7h6v-4H4v4zm10 0h6v-9h-6v9zm0-16v4h6V4h-6z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        <span>安全总览</span>
+      </a>
+      <a class="nav-item" href="/logs" data-nav="logs">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M5 4h14v16H5V4z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 8h8M8 12h8M8 16h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <span>攻击日志</span>
+        <span class="count" id="nav-log-count">—</span>
+      </a>
+      <a class="nav-item" href="/rules" data-nav="rules">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M12 3l7 3v5.2c0 4.5-2.9 8.3-7 9.8-4.1-1.5-7-5.3-7-9.8V6l7-3z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 7v5M12 15.5v.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span>规则与情报</span>
+      </a>
+      <a class="nav-item" href="/ai" data-nav="ai">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+        <span>AI 研判</span>
+      </a>
+      <a class="nav-item" href="/settings" data-nav="settings">
+        <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.6"/><path d="M19 12a7 7 0 00-.1-1.3l2-1.6-2-3.4-2.4 1a7 7 0 00-2.2-1.3L14 3h-4l-.3 2.4a7 7 0 00-2.2 1.3l-2.4-1-2 3.4 2 1.6A7 7 0 005 12c0 .4 0 .9.1 1.3l-2 1.6 2 3.4 2.4-1a7 7 0 002.2 1.3L10 21h4l.3-2.4a7 7 0 002.2-1.3l2.4 1 2-3.4-2-1.6c.1-.4.1-.9.1-1.3z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        <span>设置</span>
+      </a>
+    </nav>
+
+    <div class="sidebar-spacer"></div>
+
+    <div class="sync-card" aria-live="polite">
+      <div class="sync-line"><span class="dot" id="sync-dot"></span><span id="sync-label">正在读取同步状态</span></div>
+      <div class="sync-meta" id="sync-meta">连接本地只读镜像…</div>
+      <button class="sync-btn" id="sync-btn" type="button">立即同步</button>
+    </div>
+
+    <div class="readonly-badge">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7a4 4 0 018 0v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      只读镜像 · 不触碰生产
+    </div>
+
+    <div class="user-row">
+      <span class="avatar" aria-hidden="true">发</span>
+      <span>admin</span>
+      <a class="logout" href="/logout">退出</a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-btn" id="menu-btn" type="button" aria-label="打开导航" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <div class="page-heading">
+        <div class="eyebrow">Production · Read only</div>
+        <h1 id="page-title">安全总览</h1>
+        <p id="page-subtitle">雷池 WAF 生产防护数据 · 本地只读镜像</p>
+      </div>
+      <div class="top-actions">
+        <div class="range-pills" id="range-pills" role="group" aria-label="时间范围">
+          <button type="button" data-range="24h">24 小时</button>
+          <button type="button" data-range="7d">7 天</button>
+          <button type="button" data-range="30d">30 天</button>
+          <button type="button" data-range="all" class="active">全部</button>
+        </div>
+        <button class="icon-btn" id="theme-btn" type="button" title="切换日间 / 夜间主题" aria-label="切换主题"></button>
+        <button class="icon-btn" id="refresh-btn" type="button" title="刷新数据" aria-label="刷新数据">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M20 11a8 8 0 10-2.3 6.1M20 5v6h-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </header>
+    <main class="content" id="view" aria-live="polite"></main>
+  </div>
+</div>
+
+<div class="overlay" id="overlay"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="攻击事件详情">
+  <div class="drawer-head">
+    <div style="min-width:0">
+      <div class="eyebrow">Event detail</div>
+      <h2 id="drawer-title">事件详情</h2>
+      <p id="drawer-sub">加载中…</p>
+    </div>
+    <button class="drawer-close" id="drawer-close" type="button" aria-label="关闭详情">
+      <svg viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+
+<div class="toast" id="toast" role="status"></div>
+<script src="/static/app.js?v=20261130i"></script>
+</body>
+</html>

@@ -1,0 +1,973 @@
+(() => {
+'use strict';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const state = {
+  route: 'overview',
+  range: 'all',
+  filters: { host: '', attack_type: '', risk: '', action: '', src: '', q: '', start: '', end: '' },
+  page: 1,
+  pageSize: 50,
+  meta: null,
+  sync: null,
+  lastTrend: [],
+  currentDetail: null,
+  drawerOpen: false,
+  wasRunning: false,
+  loading: false,
+  settings: null,
+  aiRange: 'all',
+  aiBusy: false,
+};
+const COLORS = ['#0d9b86', '#3278d4', '#cf8d24', '#d95d55', '#7765c9', '#5f8496', '#a5b8c2'];
+const dateShortFmt = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' });
+const clockFmt = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+const clockNoSecFmt = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false });
+const fullFmt = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+const numFmt = new Intl.NumberFormat('zh-CN');
+
+const ICONS = {
+  events: '<path d="M4 18V9m5 9V5m5 13v-7m5 7V7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+  ips: '<circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-width="1.7"/><path d="M4.8 9h14.4M4.8 15h14.4M12 4.5c2 2.2 3 4.8 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.8-3-7.5s1-5.3 3-7.5z" stroke="currentColor" stroke-width="1.3"/>',
+  sites: '<path d="M4 20V6l8-3 8 3v14M9 20v-5h6v5M8 9h.01M16 9h.01M8 12h.01M16 12h.01" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+  high: '<path d="M12 3l9 17H3L12 3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 9v4.5M12 16.5v.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+  denied: '<path d="M12 3l7 3v5.2c0 4.5-2.9 8.3-7 9.8-4.1-1.5-7-5.3-7-9.8V6l7-3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 12h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+  clock: '<circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v5l3 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
+  shield: '<path d="M12 3l7 3v5.2c0 4.5-2.9 8.3-7 9.8-4.1-1.5-7-5.3-7-9.8V6l7-3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>',
+  search: '<circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.7"/><path d="M16 16l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
+  export: '<path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+  refresh: '<path d="M20 11a8 8 0 10-2.3 6.1M20 5v6h-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+  empty: '<path d="M4 7h16v12H4V7zm3 0V5h10v2" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 12h8M8 15h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+  ai: '<path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>',
+  settings: '<circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.6"/><path d="M19 12a7 7 0 00-.1-1.3l2-1.6-2-3.4-2.4 1a7 7 0 00-2.2-1.3L14 3h-4l-.3 2.4a7 7 0 00-2.2 1.3l-2.4-1-2 3.4 2 1.6A7 7 0 005 12c0 .4 0 .9.1 1.3l-2 1.6 2 3.4 2.4-1a7 7 0 002.2 1.3L10 21h4l.3-2.4a7 7 0 002.2-1.3l2.4 1 2-3.4-2-1.6c.1-.4.1-.9.1-1.3z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>',
+  sun: '<circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.7"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+  moon: '<path d="M20 15.2A8.5 8.5 0 018.8 4 8.5 8.5 0 1020 15.2z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>',
+  monitor: '<rect x="3" y="4" width="18" height="13" rx="1.5" stroke="currentColor" stroke-width="1.6"/><path d="M9 21h6M12 17v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+  check: '<path d="M5 12.5l4.2 4.2L19 6.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+};
+
+function esc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+function icon(name, cls = '') {
+  return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
+function fmtNum(value) { return numFmt.format(Number(value || 0)); }
+function fmtPct(value) {
+  const n = Number(value || 0);
+  const rounded = Math.round(n * 10) / 10;
+  if ((rounded === 100 && n < 100) || (rounded === 0 && n > 0)) return n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '') + '%';
+  return rounded.toFixed(1).replace('.0', '') + '%';
+}
+function fmtDate(ts) { return ts ? dateShortFmt.format(new Date(ts * 1000)) : '—'; }
+function fmtClock(ts, seconds = true) { return ts ? (seconds ? clockFmt : clockNoSecFmt).format(new Date(ts * 1000)) : '—'; }
+function fmtFull(ts) { return ts ? fullFmt.format(new Date(ts * 1000)).replace(/\//g, '-') : '—'; }
+function fmtLag(seconds) {
+  if (seconds == null) return '等待首次同步';
+  if (seconds < 60) return '刚刚';
+  if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟前';
+  if (seconds < 86400) return Math.floor(seconds / 3600) + ' 小时前';
+  return Math.floor(seconds / 86400) + ' 天前';
+}
+function typeName(value) {
+  const found = (state.meta && state.meta.types || []).find(t => String(t.attack_type) === String(value));
+  return found ? found.name : '其他';
+}
+function riskName(value) { return ({ 3: '高危', 2: '中危', 1: '低危' })[value] || '未知'; }
+function actionName(value) { return Number(value) === 1 ? '拦截' : '放行'; }
+function riskClass(value) { return ({ 3: 'high', 2: 'medium', 1: 'low' })[value] || 'neutral'; }
+function rangeLabel() {
+  if (state.range === '24h') return '最近 24 小时';
+  if (state.range === '7d') return '最近 7 天';
+  if (state.range === '30d') return '最近 30 天';
+  if (state.range === 'custom') return (state.filters.start || '—') + ' 至 ' + (state.filters.end || '—');
+  return '全部数据';
+}
+function rangeQuery() {
+  const p = new URLSearchParams();
+  p.set('range', state.range);
+  if (state.range === 'custom') {
+    if (state.filters.start) p.set('start', state.filters.start);
+    if (state.filters.end) p.set('end', state.filters.end);
+  }
+  return p;
+}
+function activeFilters() {
+  return ['host', 'attack_type', 'risk', 'action', 'src', 'q', 'start', 'end'].filter(k => state.filters[k]);
+}
+function toast(message, isError = false) {
+  const el = $('#toast');
+  el.textContent = message;
+  el.className = 'toast show' + (isError ? ' err' : '');
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => { el.className = 'toast'; }, 3200);
+}
+async function api(path, options = {}) {
+  const opts = Object.assign({}, options);
+  opts.headers = Object.assign({ Accept: 'application/json' }, options.headers || {});
+  const res = await fetch(path, opts);
+  if (res.status === 401) { location.href = '/login'; throw new Error('登录已过期'); }
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+  if (!res.ok) throw new Error((data && (data.message || data.error)) || ('HTTP ' + res.status));
+  return data;
+}
+function postJSON(path, body) {
+  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+}
+
+/* ---------------- theme ---------------- */
+const THEME_MODES = ['light', 'dark', 'system'];
+function applyTheme(mode, cache = true) {
+  mode = THEME_MODES.includes(mode) ? mode : 'light';
+  const systemDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const resolved = mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themeMode = mode;
+  if (cache) { try { localStorage.setItem('sl-theme', mode); } catch (e) {} }
+  const btn = $('#theme-btn');
+  if (btn) {
+    btn.innerHTML = icon(resolved === 'dark' ? 'sun' : 'moon');
+    btn.title = resolved === 'dark' ? '切换为日间主题' : '切换为夜间主题';
+  }
+}
+async function toggleTheme() {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+  try {
+    const res = await postJSON('/api/settings', { theme: next });
+    state.settings = res.settings;
+    toast(next === 'dark' ? '已切换为夜间主题' : '已切换为日间主题');
+  } catch (e) {
+    toast('主题已在本机切换，保存到服务端失败', true);
+  }
+}
+function loadingHTML() {
+  return `<div class="loading"><span class="spinner"></span><span>正在读取本地镜像…</span></div>`;
+}
+function errorHTML(message) {
+  return `<div class="panel"><div class="empty-state"><div class="empty-icon">${icon('empty')}</div><strong>读取失败</strong><p>${esc(message)}</p><button class="btn primary" id="retry-btn" type="button" style="margin-top:14px">重新加载</button></div></div>`;
+}
+
+/* ---------------- shell ---------------- */
+function setupShell() {
+  const sidebar = $('#sidebar');
+  const menu = $('#menu-btn');
+  const setMenu = open => {
+    sidebar.classList.toggle('open', open);
+    menu.setAttribute('aria-expanded', String(open));
+  };
+  menu.addEventListener('click', () => setMenu(!sidebar.classList.contains('open')));
+  $('#overlay').addEventListener('click', closeDrawer);
+  $('#drawer-close').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', evt => {
+    if (evt.key === 'Escape') { closeDrawer(); setMenu(false); }
+  });
+  $('#refresh-btn').addEventListener('click', () => { if (!state.loading) renderRoute(); });
+  $('#theme-btn')?.addEventListener('click', toggleTheme);
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => { if (document.documentElement.dataset.themeMode === 'system') applyTheme('system', false); };
+    if (mq.addEventListener) mq.addEventListener('change', onChange);
+    else if (mq.addListener) mq.addListener(onChange);
+  }
+  $('#sync-btn').addEventListener('click', triggerSync);
+  $$('#range-pills button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.range = btn.dataset.range || 'all';
+      state.filters.start = '';
+      state.filters.end = '';
+      state.page = 1;
+      paintRange();
+      renderRoute();
+    });
+  });
+  $('#view').addEventListener('click', evt => {
+    const row = evt.target.closest('tr[data-event-id]');
+    if (row) { openDetail(row.dataset.eventId); return; }
+    const pageBtn = evt.target.closest('[data-page]');
+    if (pageBtn && !pageBtn.disabled) {
+      state.page = Number(pageBtn.dataset.page) || 1;
+      renderRoute();
+      return;
+    }
+    const retry = evt.target.closest('#retry-btn');
+    if (retry) renderRoute();
+    if (evt.target.closest('#export-btn')) exportLogs();
+  });
+  $('#view').addEventListener('keydown', evt => {
+    const row = evt.target.closest('tr[data-event-id]');
+    if (row && (evt.key === 'Enter' || evt.key === ' ')) { evt.preventDefault(); openDetail(row.dataset.eventId); }
+  });
+  document.addEventListener('click', async evt => {
+    const btn = evt.target.closest('.copy-btn');
+    if (!btn) return;
+    const target = document.getElementById(btn.dataset.copyTarget || '');
+    if (!target) return;
+    const text = target.innerText || target.textContent || '';
+    try {
+      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+      else {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+      }
+      toast('已复制');
+    } catch (e) { toast('复制失败，请手动选择', true); }
+  });
+  window.addEventListener('popstate', () => { readUrl(); renderRoute(); });
+}
+
+function paintRange() {
+  $$('#range-pills button').forEach(btn => btn.classList.toggle('active', btn.dataset.range === state.range));
+}
+function setRouteChrome() {
+  const config = {
+    overview: ['安全总览', '雷池 WAF 生产防护数据 · 本地只读镜像'],
+    logs: ['攻击日志', '逐条查看检测事件、来源、规则与请求上下文'],
+    rules: ['规则与情报', '命中规则分布、攻击类型字典与观测口径'],
+    ai: ['AI 研判', '基于只读聚合统计的辅助分析'],
+    settings: ['设置', '账号安全、外观主题与模型接口'],
+  }[state.route] || ['安全总览', '雷池 WAF 生产防护数据'];
+  $('#page-title').textContent = config[0];
+  $('#page-subtitle').textContent = config[1];
+  $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.nav === state.route));
+  $('#range-pills').hidden = ['rules', 'ai', 'settings'].includes(state.route);
+  document.title = config[0] + ' · 雷池观测台';
+}
+
+/* ---------------- sync ---------------- */
+function paintSync(sync) {
+  if (!sync) return;
+  state.sync = sync;
+  const last = sync.last || {};
+  const running = sync.running || last.status === 'running';
+  const failed = !running && last.status === 'error';
+  const dot = $('#sync-dot');
+  dot.className = 'dot ' + (running ? 'warn' : failed ? 'err' : 'ok');
+  $('#sync-label').textContent = running ? '正在同步…' : failed ? '同步失败' : '镜像已同步';
+  const count = fmtNum(sync.db_count) + ' 条事件';
+  const lag = sync.lag_seconds == null ? '等待首次同步' : '数据 ' + fmtLag(sync.lag_seconds);
+  const lastTime = last.finished_at ? ' · 最近 ' + fmtClock(last.finished_at, false) : '';
+  $('#sync-meta').textContent = count + ' · ' + lag + lastTime;
+  if (failed && last.error) $('#sync-meta').title = last.error;
+  else $('#sync-meta').removeAttribute('title');
+  const btn = $('#sync-btn');
+  btn.disabled = running;
+  btn.textContent = running ? '同步中…' : '立即同步';
+  $('#nav-log-count').textContent = fmtNum(sync.db_count);
+  if (state.wasRunning && !running) {
+    state.wasRunning = false;
+    toast(failed ? '同步失败，请查看状态' : '同步完成，数据已刷新', failed);
+    loadMeta().catch(() => {});
+    if (state.route !== 'rules') setTimeout(() => renderRoute(), 250);
+  }
+  if (running) state.wasRunning = true;
+}
+async function pollSync() {
+  try {
+    const sync = await api('/api/sync/status');
+    paintSync(sync);
+  } catch (e) { /* keep existing status */ }
+}
+async function triggerSync() {
+  const btn = $('#sync-btn');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    toast(res.message || '同步已开始');
+    state.wasRunning = true;
+    setTimeout(pollSync, 1200);
+  } catch (e) {
+    toast('启动同步失败：' + e.message, true);
+    btn.disabled = false;
+  }
+}
+
+/* ---------------- overview ---------------- */
+async function renderOverview() {
+  const q = rangeQuery().toString();
+  const data = await api('/api/overview?' + q);
+  paintSync(data.sync);
+  const k = data.kpi;
+  const topType = data.types[0];
+  const topSite = data.sites[0];
+  const topSource = data.sources[0];
+  const highFoot = k.events ? `<span class="tag-danger">${fmtPct(k.high_pct)}</span> 事件为高危` : '暂无事件';
+  const deniedFoot = k.events ? (k.denied > 0 ? `<b>${fmtNum(k.denied)}</b> 起拦截 · ${fmtPct(k.allow_pct)} 放行` : `<b>${fmtPct(k.allow_pct)}</b> 放行`) : '暂无事件';
+  const html = `<div class="fade">
+    <div class="kpi-grid">
+      ${kpiCard({ label: '检测事件', value: fmtNum(k.events), icon: 'events', tone: '', foot: '时间范围 · ' + rangeLabel() })}
+      ${kpiCard({ label: '来源 IP', value: fmtNum(k.ips), icon: 'ips', tone: 'blue', foot: topSource ? '最高 ' + esc(topSource.src_ip) + ' · ' + fmtPct(data.notable.top_source_share) : '暂无来源' })}
+      ${kpiCard({ label: '受影响站点', value: fmtNum(k.sites), icon: 'sites', tone: 'slate', foot: topSite ? '最高 ' + esc(topSite.host) + ' · ' + fmtPct(data.notable.top_site_share) : '暂无站点' })}
+      ${kpiCard({ label: '高危事件', value: fmtNum(k.high), icon: 'high', tone: 'coral', foot: highFoot })}
+      ${kpiCard({ label: '已拦截', value: fmtNum(k.denied), icon: 'denied', tone: 'amber', foot: deniedFoot })}
+    </div>
+    <div class="grid grid-2" style="margin-bottom:16px">
+      <section class="panel">
+        <div class="panel-head"><div><h2>攻击趋势</h2><p>按${data.trend.granularity === 'hour' ? '小时' : '天'}聚合 · 共 ${fmtNum(data.trend.points.length)} 个时间点</p></div><div class="side"><span class="legend"><span><i style="background:#0d9b86"></i>检测事件</span></span></div></div>
+        <div class="panel-body tight">${trendChart(data.trend.points)}</div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><div><h2>攻击类型</h2><p>按事件数排序 · 识别主要威胁面</p></div><div class="side"><span class="legend"><span><i style="background:#0d9b86"></i>占比</span></span></div></div>
+        <div class="panel-body tight">${donut(data.types, k.events)}</div>
+      </section>
+    </div>
+    <div class="grid grid-3" style="margin-bottom:16px">
+      <section class="panel"><div class="panel-head"><div><h2>受攻击站点</h2><p>事件数 Top 8</p></div><div class="side"><a class="panel-link" href="/logs">查看日志</a></div></div><div class="panel-body tight">${barList(data.sites.map(x => ({ label: x.host, value: x.n })), 'teal')}</div></section>
+      <section class="panel"><div class="panel-head"><div><h2>攻击来源</h2><p>来源 IP Top 8</p></div><div class="side"><span class="legend"><span><i style="background:#3278d4"></i>事件</span></span></div></div><div class="panel-body tight">${barList(data.sources.map(x => ({ label: x.src_ip, value: x.n, sub: [x.country, x.province].filter(Boolean).join(' · ') })), 'blue')}</div></section>
+      <section class="panel"><div class="panel-head"><div><h2>本期摘要</h2><p>自动摘要，不替代人工研判</p></div></div><div class="panel-body tight">
+        <div class="insight-grid" style="grid-template-columns:1fr">
+          <div class="insight"><div class="k">主要攻击类型</div><div class="v">${topType ? esc(topType.name) + ' <em>' + fmtPct(topType.n * 100 / (k.events || 1)) + '</em>' : '暂无'}</div></div>
+          <div class="insight"><div class="k">处置态势</div><div class="v">${'已拦截 <em>' + fmtNum(k.denied) + '</em> 起 · 放行 ' + fmtPct(k.allow_pct) + ' · 拦截率 ' + fmtPct(k.denied_pct)}</div></div>
+        </div>
+      </div></section>
+    </div>
+    <div class="note-box"><b>数据口径</b>：仅统计雷池检测事件（mgt_detect_log_basic），不含恶意 IP 情报命中；处置统计取自 action 字段，随 WAF 实际运行状态自动更新。<div class="dotline">时间范围：${esc(rangeLabel())}；数据来自 10.5.0.61 的本地只读镜像，每 5 分钟增量同步，生产 WAF 与源站不受影响。</div></div>
+  </div>`;
+  $('#view').innerHTML = html;
+  bindTrend(data.trend.points);
+}
+
+function kpiCard(o) {
+  return `<div class="kpi ${o.tone || ''}">
+    <div class="kpi-icon">${icon(o.icon)}</div>
+    <div class="kpi-label">${esc(o.label)}</div>
+    <div class="kpi-value">${o.value}${o.suffix ? `<small>${esc(o.suffix)}</small>` : ''}</div>
+    <div class="kpi-foot">${o.foot || ''}</div>
+  </div>`;
+}
+
+function niceMax(value) {
+  if (!value) return 1;
+  const mag = Math.pow(10, Math.floor(Math.log10(value)));
+  const n = value / mag;
+  const step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+  return step * mag;
+}
+function trendChart(points) {
+  state.lastTrend = points || [];
+  if (!points || !points.length) return `<div class="empty-state"><div class="empty-icon">${icon('empty')}</div><strong>暂无趋势数据</strong><p>当前时间范围内没有检测事件。</p></div>`;
+  const W = 820, H = 250, P = { l: 44, r: 18, t: 16, b: 28 };
+  const pw = W - P.l - P.r, ph = H - P.t - P.b;
+  const max = niceMax(Math.max(...points.map(p => p.n), 1));
+  const n = points.length;
+  const x = i => n === 1 ? P.l + pw / 2 : P.l + i * pw / (n - 1);
+  const y = v => P.t + ph * (1 - v / max);
+  const line = points.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(p.n).toFixed(1)).join(' ');
+  const area = line + ' L' + x(n - 1).toFixed(1) + ',' + (P.t + ph) + ' L' + x(0).toFixed(1) + ',' + (P.t + ph) + ' Z';
+  const ticks = [0, .25, .5, .75, 1].map(r => Math.round(max * r));
+  const grid = ticks.map(v => `<g><line x1="${P.l}" y1="${y(v)}" x2="${W - P.r}" y2="${y(v)}" class="chart-grid"/><text x="${P.l - 9}" y="${y(v) + 3}" text-anchor="end" class="chart-axis">${fmtNum(v)}</text></g>`).join('');
+  const labelIdx = Array.from(new Set([0, Math.round((n - 1) * .25), Math.round((n - 1) * .5), Math.round((n - 1) * .75), n - 1]));
+  const xLabels = labelIdx.map(i => `<text x="${x(i)}" y="${H - 7}" text-anchor="${i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}" class="chart-axis">${esc(points[i].label.replace(' ', ' · '))}</text>`).join('');
+  const dots = points.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.n)}" r="3.5" class="chart-dot" data-dot="${i}"/>`).join('');
+  const hits = points.map((p, i) => {
+    const step = n === 1 ? pw : pw / (n - 1);
+    const hx = Math.max(P.l, x(i) - step / 2);
+    const hw = Math.min(W - P.r, x(i) + step / 2) - hx;
+    return `<rect x="${hx}" y="${P.t}" width="${Math.max(2, hw)}" height="${ph}" class="chart-hit" data-hit="${i}" data-y="${y(p.n)}"/>`;
+  }).join('');
+  return `<div class="chart-wrap" id="trend-wrap">
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="攻击趋势折线图">
+      <defs><linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0d9b86" stop-opacity=".20"/><stop offset="1" stop-color="#0d9b86" stop-opacity="0"/></linearGradient></defs>
+      ${grid}
+      <path d="${area}" class="chart-area"/>
+      <path d="${line}" class="chart-line"/>
+      ${dots}
+      <g>${xLabels}</g>
+      ${hits}
+    </svg>
+    <div class="chart-tip" id="trend-tip"><b></b><span></span></div>
+  </div>`;
+}
+function bindTrend(points) {
+  const wrap = $('#trend-wrap');
+  if (!wrap || !points || !points.length) return;
+  const tip = $('#trend-tip', wrap);
+  const dots = $$('.chart-dot', wrap);
+  const fmt = p => p.label + ' · ' + fmtNum(p.n) + ' 起';
+  $$('.chart-hit', wrap).forEach(hit => {
+    const i = Number(hit.dataset.hit);
+    const p = points[i];
+    hit.addEventListener('mouseenter', () => {
+      dots.forEach(d => { d.style.opacity = d.dataset.dot === String(i) ? '1' : '0'; });
+      const svg = wrap.querySelector('svg');
+      const rect = svg.getBoundingClientRect();
+      const x = Number(hit.getAttribute('x')) + Number(hit.getAttribute('width')) / 2;
+      const y = Number(hit.getAttribute('data-y')) + 12;
+      tip.style.left = (x / 820 * rect.width) + 'px';
+      tip.style.top = (y / 250 * rect.height) + 'px';
+      tip.querySelector('b').textContent = fmtNum(p.n) + ' 起';
+      tip.querySelector('span').textContent = p.label;
+      tip.style.opacity = '1';
+    });
+    hit.addEventListener('mouseleave', () => {
+      dots.forEach(d => { d.style.opacity = '0'; });
+      tip.style.opacity = '0';
+    });
+  });
+}
+
+function donut(types, total) {
+  if (!types || !types.length) return `<div class="empty-state"><div class="empty-icon">${icon('empty')}</div><strong>暂无类型数据</strong><p>当前范围内没有可归类的检测事件。</p></div>`;
+  const top = types.slice(0, 6).map(x => ({ name: x.name, n: Number(x.n) }));
+  const rest = types.slice(6).reduce((sum, x) => sum + Number(x.n), 0);
+  if (rest) top.push({ name: '其他类型', n: rest });
+  const sum = top.reduce((s, x) => s + x.n, 0) || 1;
+  const R = 54, C = 2 * Math.PI * R;
+  let acc = 0;
+  const rings = top.map((x, i) => {
+    const share = x.n / sum;
+    const len = Math.max(0, share * C - 2);
+    const ring = `<circle cx="74" cy="74" r="${R}" stroke="${COLORS[i % COLORS.length]}" stroke-width="15" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-acc}" />`;
+    acc += share * C;
+    return ring;
+  }).join('');
+  const legend = top.map((x, i) => `<div class="dl-row"><i style="background:${COLORS[i % COLORS.length]}"></i><span class="dl-name">${esc(x.name)}</span><span class="dl-n">${fmtNum(x.n)}</span><span class="dl-pct">${fmtPct(x.n * 100 / sum)}</span></div>`).join('');
+  return `<div class="donut-layout">
+    <div class="donut"><svg viewBox="0 0 148 148"><circle cx="74" cy="74" r="${R}" stroke="#eef3f6" stroke-width="15"/>${rings}</svg><div class="donut-center"><strong>${fmtNum(total || sum)}</strong><span>检测事件</span></div></div>
+    <div class="donut-legend">${legend}</div>
+  </div>`;
+}
+
+function barList(items, tone = 'teal') {
+  if (!items || !items.length) return `<div class="empty-state"><div class="empty-icon">${icon('empty')}</div><strong>暂无数据</strong><p>当前条件下没有记录。</p></div>`;
+  const max = Math.max(...items.map(x => Number(x.value) || 0), 1);
+  return `<div class="bar-list">${items.map(x => {
+    const value = Number(x.value) || 0;
+    return `<div class="bar-row"><div><div class="bar-top"><span class="bar-label" title="${esc(x.label)}">${esc(x.label || '未知')}</span>${x.sub ? `<span class="bar-sub">${esc(x.sub)}</span>` : ''}</div><span class="bar-track"><i class="bar-fill ${tone}" style="width:${Math.max(2, value / max * 100).toFixed(1)}%"></i></span></div><div class="bar-value">${fmtNum(value)}${x.foot ? `<small>${esc(x.foot)}</small>` : ''}</div></div>`;
+  }).join('')}</div>`;
+}
+
+/* ---------------- logs ---------------- */
+function logQuery(page) {
+  const p = rangeQuery();
+  ['host', 'attack_type', 'risk', 'action', 'src', 'q'].forEach(key => {
+    if (state.filters[key]) p.set(key, state.filters[key]);
+  });
+  if (state.range === 'custom') {
+    if (state.filters.start) p.set('start', state.filters.start);
+    if (state.filters.end) p.set('end', state.filters.end);
+  }
+  p.set('page', String(page || state.page));
+  p.set('page_size', String(state.pageSize));
+  return p;
+}
+function writeUrl() {
+  if (state.route !== 'logs') return;
+  const p = logQuery(state.page);
+  const query = p.toString();
+  history.replaceState(null, '', '/logs' + (query ? '?' + query : ''));
+}
+function readUrl() {
+  const p = new URLSearchParams(location.search);
+  const range = p.get('range');
+  if (['24h', '7d', '30d', 'all', 'custom'].includes(range)) state.range = range;
+  ['host', 'attack_type', 'risk', 'action', 'src', 'q', 'start', 'end'].forEach(key => {
+    state.filters[key] = p.get(key) || '';
+  });
+  if (p.get('page')) state.page = Math.max(1, Number(p.get('page')) || 1);
+  if (p.get('page_size')) state.pageSize = Number(p.get('page_size')) || 50;
+}
+function selectOptions(items, selected, valueKey, labelKey) {
+  return items.map(item => {
+    const value = String(item[valueKey]);
+    return `<option value="${esc(value)}" ${value === String(selected) ? 'selected' : ''}>${esc(item[labelKey])}</option>`;
+  }).join('');
+}
+function renderLogs(data) {
+  state.page = data.page;
+  state.pageSize = data.page_size;
+  paintSync(data.sync);
+  const meta = state.meta || { sites: [], types: [], risk: [], actions: [] };
+  const filterCount = activeFilters().length;
+  const siteOptions = meta.sites || [];
+  const typeOptions = meta.types || [];
+  const rangeText = rangeLabel();
+  const filterHTML = `<div class="filters">
+    <form id="filter-form">
+      <div class="filter-grid">
+        <div class="field"><label for="f-host">站点</label><select id="f-host" name="host"><option value="">全部站点</option>${selectOptions(siteOptions, state.filters.host, 'host', 'host')}</select></div>
+        <div class="field"><label for="f-type">攻击类型</label><select id="f-type" name="attack_type"><option value="">全部类型</option>${selectOptions(typeOptions, state.filters.attack_type, 'attack_type', 'name')}</select></div>
+        <div class="field"><label for="f-risk">风险等级</label><select id="f-risk" name="risk"><option value="">全部等级</option>${selectOptions(meta.risk || [], state.filters.risk, 'value', 'name')}</select></div>
+        <div class="field"><label for="f-action">处置</label><select id="f-action" name="action"><option value="">全部处置</option>${selectOptions(meta.actions || [], state.filters.action, 'value', 'name')}</select></div>
+        <div class="field"><label for="f-src">来源 IP</label><input id="f-src" name="src" value="${esc(state.filters.src)}" placeholder="精确 IP" autocomplete="off"></div>
+        <div class="field"><label for="f-q">关键词</label><input id="f-q" name="q" value="${esc(state.filters.q)}" placeholder="URL / payload / 规则" autocomplete="off"></div>
+        <div class="field"><label for="f-start">开始日期</label><input id="f-start" type="date" name="start" value="${esc(state.filters.start)}"></div>
+        <div class="field"><label for="f-end">结束日期</label><input id="f-end" type="date" name="end" value="${esc(state.filters.end)}"></div>
+        <div class="filter-actions"><button class="btn primary" type="submit">${icon('search')}筛选</button><button class="btn ghost" type="reset">重置</button><button class="btn ghost" id="export-btn" type="button">${icon('export')}导出 CSV</button></div>
+      </div>
+      <div class="filter-meta"><span>时间：<b>${esc(rangeText)}</b></span><span>共 <b>${fmtNum(data.total)}</b> 条</span><span>当前页 <b>${data.page} / ${data.pages}</b></span>${filterCount ? `<span class="chip">${filterCount} 个筛选条件</span>` : ''}<span class="spacer"></span><span>点击任意行查看完整请求上下文</span></div>
+    </form>
+  </div>`;
+  let rows = '';
+  if (!data.rows.length) {
+    rows = `<tr><td colspan="7"><div class="empty-state"><div class="empty-icon">${icon('empty')}</div><strong>没有匹配的检测事件</strong><p>尝试放宽时间范围，或清除部分筛选条件。</p></div></td></tr>`;
+  } else {
+    rows = data.rows.map(row => {
+      const url = row.url_path || '';
+      const query = row.query_string ? '?' + row.query_string : '';
+      const location = [row.country, row.province].filter(Boolean).join(' · ') || '未知来源';
+      return `<tr data-event-id="${esc(row.event_id)}" tabindex="0">
+        <td><div class="t-time">${fmtClock(row.created_at)}<span class="d">${fmtDate(row.created_at)}</span></div></td>
+        <td><div class="t-host" title="${esc(row.host)}">${esc(row.host || '未知站点')}</div></td>
+        <td><div class="t-ip">${esc(row.src_ip || '—')}<small>${esc(location)}</small></div></td>
+        <td><span class="badge type">${esc(row.attack_type_name)}</span></td>
+        <td><span class="badge ${riskClass(row.risk_level)}">${esc(row.risk_name)}</span></td>
+        <td><span class="badge ${Number(row.action) === 1 ? 'deny' : 'allow'}">${esc(row.action_name)}</span></td>
+        <td><div class="t-url" title="${esc(url + query)}"><span class="m">${esc((row.method || 'GET').toUpperCase())}</span>${esc(url)}<span class="s">${esc(query)}</span><span class="s">${esc(row.status_code || '')}</span></div><div class="t-rule" title="${esc(row.rule_id)}">规则 ${esc(row.rule_id || '—')}</div></td>
+      </tr>`;
+    }).join('');
+  }
+  const pager = pagerHTML(data.page, data.pages);
+  $('#view').innerHTML = `<div class="fade">${filterHTML}
+    <section class="panel table-panel">
+      <div class="table-scroll"><table class="logs"><thead><tr><th>时间</th><th>站点</th><th>来源 IP</th><th>类型</th><th>风险</th><th>处置</th><th>请求</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="table-foot"><div class="count">显示 <b>${fmtNum(data.total ? (data.page - 1) * data.page_size + 1 : 0)}</b>–<b>${fmtNum(Math.min(data.page * data.page_size, data.total))}</b>，共 <b>${fmtNum(data.total)}</b> 条</div><div class="page-size">每页 <select id="page-size">${[25, 50, 100, 200].map(n => `<option value="${n}" ${n === data.page_size ? 'selected' : ''}>${n}</option>`).join('')}</select> 条</div>${pager}</div>
+    </section>
+  </div>`;
+  const form = $('#filter-form');
+  form.addEventListener('submit', evt => {
+    evt.preventDefault();
+    const fd = new FormData(form);
+    ['host', 'attack_type', 'risk', 'action', 'src', 'q', 'start', 'end'].forEach(key => { state.filters[key] = String(fd.get(key) || '').trim(); });
+    state.range = (state.filters.start || state.filters.end) ? 'custom' : state.range;
+    if (state.range !== 'custom') { state.filters.start = ''; state.filters.end = ''; }
+    state.page = 1;
+    paintRange();
+    writeUrl();
+    renderRoute();
+  });
+  form.addEventListener('reset', evt => {
+    evt.preventDefault();
+    ['host', 'attack_type', 'risk', 'action', 'src', 'q', 'start', 'end'].forEach(key => { state.filters[key] = ''; });
+    if (state.range === 'custom') state.range = 'all';
+    state.page = 1;
+    paintRange();
+    writeUrl();
+    renderRoute();
+  });
+  $('#page-size').addEventListener('change', evt => {
+    state.pageSize = Number(evt.target.value) || 50;
+    state.page = 1;
+    writeUrl();
+    renderRoute();
+  });
+  writeUrl();
+}
+function pagerHTML(page, pages) {
+  if (pages <= 1) return '';
+  const nums = [];
+  const add = n => { if (n >= 1 && n <= pages && !nums.includes(n)) nums.push(n); };
+  add(1); add(page - 1); add(page); add(page + 1); add(pages);
+  const sorted = nums.sort((a, b) => a - b);
+  let out = '';
+  let prev = 0;
+  sorted.forEach(n => {
+    if (n - prev > 1) out += `<span class="ell">…</span>`;
+    out += `<button type="button" data-page="${n}" class="${n === page ? 'active' : ''}">${n}</button>`;
+    prev = n;
+  });
+  return `<div class="pager"><button type="button" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''} aria-label="上一页">‹</button>${out}<button type="button" data-page="${page + 1}" ${page >= pages ? 'disabled' : ''} aria-label="下一页">›</button></div>`;
+}
+function exportLogs() {
+  const p = logQuery(1);
+  p.delete('page');
+  p.delete('page_size');
+  window.location.href = '/api/export?' + p.toString();
+  toast('正在导出当前筛选结果…');
+}
+async function renderLogsRoute() {
+  const data = await api('/api/logs?' + logQuery().toString());
+  renderLogs(data);
+}
+
+/* ---------------- rules ---------------- */
+async function renderRules() {
+  const data = await api('/api/rules');
+  paintSync(data.sync);
+  const max = Math.max(...data.types.map(t => Number(t.n) || 0), 1);
+  const rules = data.rules.map((r, i) => `<div class="rule-row"><span class="rule-rank">${i + 1}</span><div class="rule-name"><strong title="${esc(r.name || r.policy_name || r.rule_id)}">${esc(r.name || r.policy_name || '未命名策略')}</strong><span>规则 ${esc(r.rule_id || '—')} · ${esc(r.attack_type_name || '其他')}</span></div><span class="rule-n">${fmtNum(r.n)}<small>${fmtNum(r.ips)} IP</small></span><span class="rule-n">${fmtNum(r.sites)}<small>站点</small></span></div>`).join('');
+  const types = data.types.map((t, i) => `<div class="type-card"><div class="n">${fmtNum(t.n)}</div><div class="t" title="${esc(t.name)}">${esc(t.name)}</div><div class="b"><i style="width:${Math.max(2, Number(t.n) / max * 100).toFixed(1)}%"></i></div></div>`).join('');
+  $('#view').innerHTML = `<div class="fade">
+    <div class="rules-layout">
+      <section class="panel"><div class="panel-head"><div><h2>规则命中 Top 50</h2><p>按事件数排序 · 仅统计检测事件</p></div><div class="side"><span class="legend"><span><i style="background:#0d9b86"></i>命中</span></span></div></div><div class="panel-body tight">${rules ? `<div class="rule-list">${rules}</div>` : `<div class="empty-state"><div class="empty-icon">${icon('empty')}</div><strong>暂无规则命中</strong><p>当前镜像没有可展示的规则记录。</p></div>`}</div></section>
+      <div class="stack">
+        <section class="panel"><div class="panel-head"><div><h2>攻击类型字典</h2><p>按事件数排序</p></div></div><div class="panel-body tight"><div class="type-grid">${types || `<div class="empty-state"><strong>暂无数据</strong></div>`}</div></div></section>
+        <section class="panel"><div class="panel-head"><div><h2>数据口径</h2><p>阅读数据前先看这里</p></div></div><div class="panel-body tight"><div class="note-box"><b>防御报告</b>由本地镜像生成，和雷池控制台的统计口径一致：检测事件取 mgt_detect_log_basic，请求上下文取 mgt_detect_log_detail。<div class="dotline">处置统计取自 action 字段；切换拦截模式后自动反映，无需修改工作台。</div><div class="dotline">恶意 IP 情报命中是独立口径（mgt_rule_detect_log_basic），不与攻击事件相加。</div><div class="dotline">导出 CSV 会包含请求体与请求头，请按敏感数据处理。</div></div></div></section>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ---------------- drawer ---------------- */
+function detailItem(label, value, mono = false) {
+  const empty = value == null || value === '';
+  return `<div class="detail-item"><div class="k">${esc(label)}</div><div class="v ${mono ? 'mono' : ''}">${empty ? '—' : esc(value)}</div></div>`;
+}
+function copyBlock(key, label, value) {
+  const empty = value == null || value === '';
+  return `<div class="detail-section"><h3>${esc(label)}</h3><div class="detail-actions"><button class="copy-btn" type="button" data-copy-target="d-${key}">复制</button></div><pre class="code ${empty ? 'empty' : ''}" id="d-${key}">${empty ? '无记录' : esc(value)}</pre></div>`;
+}
+async function openDetail(eventId) {
+  if (!eventId) return;
+  state.currentDetail = eventId;
+  state.drawerOpen = true;
+  $('#overlay').classList.add('open');
+  $('#drawer').classList.add('open');
+  $('#drawer').setAttribute('aria-hidden', 'false');
+  $('#drawer-title').textContent = '事件详情';
+  $('#drawer-sub').textContent = '读取本地镜像…';
+  $('#drawer-body').innerHTML = loadingHTML();
+  try {
+    const data = await api('/api/log/' + encodeURIComponent(eventId));
+    if (state.currentDetail !== eventId) return;
+    renderDetail(data.event);
+  } catch (e) {
+    $('#drawer-body').innerHTML = errorHTML(e.message);
+  }
+}
+function closeDrawer() {
+  state.drawerOpen = false;
+  $('#overlay').classList.remove('open');
+  $('#drawer').classList.remove('open');
+  $('#drawer').setAttribute('aria-hidden', 'true');
+}
+function renderDetail(e) {
+  const url = (e.url_path || '') + (e.query_string ? '?' + e.query_string : '');
+  $('#drawer-title').textContent = e.host || '攻击事件';
+  $('#drawer-sub').textContent = fmtFull(e.created_at) + ' · ' + e.event_id;
+  const header = e.req_header || '';
+  $('#drawer-body').innerHTML = `<div class="detail-section"><h3>事件概览</h3><div class="detail-grid">
+    ${detailItem('时间', fmtFull(e.created_at))}
+    ${detailItem('站点', e.host)}
+    ${detailItem('来源 IP', e.src_ip, true)}
+    ${detailItem('来源地区', [...new Set([e.country, e.province, e.city].filter(Boolean))].join(' · '))}
+    ${detailItem('攻击类型', e.attack_type_name)}
+    ${detailItem('风险等级', e.risk_name)}
+    ${detailItem('处置', e.action_name)}
+    ${detailItem('规则 ID', e.rule_id, true)}
+    ${detailItem('命中规则', e.rule_name || e.rule_id)}
+    ${detailItem('Method / Status', (e.method || '—') + ' / ' + (e.status_code || '—'), true)}
+    ${detailItem('ASN / 运营商', e.asn_org)}
+    ${detailItem('JA4 指纹', e.ja4_fingerprint, true)}
+  </div></div>
+  <div class="detail-section"><h3>请求 URL</h3><div class="detail-actions"><button class="copy-btn" type="button" data-copy-target="d-url">复制</button></div><div class="detail-url" id="d-url"><span class="method">${esc((e.method || 'GET').toUpperCase())}</span>${esc(url || '—')}</div></div>
+  ${copyBlock('payload', '命中内容 / Payload', e.payload)}
+  ${copyBlock('reqbody', '请求体', e.req_body)}
+  <div class="detail-section"><h3>请求头</h3><details class="raw"><summary>展开原始请求头（${fmtNum((header || '').length)} 字符）</summary><pre class="code">${header ? esc(header) : '无记录'}</pre></details></div>
+  <div class="detail-section"><h3>定位与解码</h3><div class="detail-grid">
+    ${detailItem('命中位置', e.location)}
+    ${detailItem('解码路径', e.decode_path)}
+    ${detailItem('Event ID', e.event_id, true)}
+    ${detailItem('记录时间戳', e.created_at, true)}
+  </div></div>
+  <div class="note-box">该记录来自本地只读镜像。请求体与请求头可能包含业务敏感信息，导出或转发前请脱敏。</div>`;
+}
+
+/* ---------------- settings ---------------- */
+function themeCard(mode, label, description, iconName, current) {
+  return `<button type="button" class="theme-card ${mode === current ? 'active' : ''}" data-theme-choice="${mode}">
+    <span class="theme-icon">${icon(iconName)}</span>
+    <span class="theme-copy"><strong>${esc(label)}</strong><small>${esc(description)}</small></span>
+    <span class="theme-check">${icon('check')}</span>
+  </button>`;
+}
+function settingsMetaRow(label, value) {
+  return `<div class="meta-row"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+}
+async function renderSettings() {
+  const data = await api('/api/settings');
+  state.settings = data.settings;
+  const s = data.settings;
+  const ai = s.ai;
+  const sync = (state.meta && state.meta.sync) || state.sync || {};
+  const range = (state.meta && state.meta.range) || {};
+  const last = sync.last || {};
+  paintSync(sync);
+  const keyPlaceholder = ai.api_key_set ? '已保存 ' + ai.api_key_masked + ' · 留空不修改' : '输入模型服务的 API Key';
+  const statusClass = ai.enabled && ai.configured ? 'ok' : 'warn';
+  const statusText = ai.enabled ? (ai.configured ? '已启用' : '配置不完整') : '未启用';
+  $('#view').innerHTML = `<div class="fade settings-page">
+    <div class="settings-head">
+      <div><div class="section-kicker">Workspace</div><h2>工作台设置</h2><p>账号、界面与 AI 模型接口。配置保存在本机，只影响观测台。</p></div>
+      <div class="settings-head-meta"><span class="status-pill ok">只读镜像</span><span>v${esc(s.system.app_version || '')}</span></div>
+    </div>
+    <div class="settings-grid">
+      <div class="stack">
+        <section class="panel settings-card">
+          <div class="panel-head"><div><h2>账号安全</h2><p>修改后其他已登录会话立即失效</p></div></div>
+          <div class="panel-body">
+            <form id="password-form" class="settings-form" autocomplete="off">
+              <div class="form-row three">
+                <div class="field"><label for="pw-current">当前密码</label><input id="pw-current" name="current" type="password" autocomplete="current-password" required></div>
+                <div class="field"><label for="pw-new">新密码</label><input id="pw-new" name="new" type="password" autocomplete="new-password" minlength="10" required><span class="field-help">至少 10 个字符</span></div>
+                <div class="field"><label for="pw-confirm">确认新密码</label><input id="pw-confirm" name="confirm" type="password" autocomplete="new-password" minlength="10" required></div>
+              </div>
+              <div class="settings-actions"><button class="btn primary" type="submit">更新密码</button><span class="field-help">账号 ${esc(s.account.username)}</span></div>
+            </form>
+          </div>
+        </section>
+        <section class="panel settings-card">
+          <div class="panel-head"><div><h2>外观</h2><p>主题保存在服务端，并在本机缓存以避免闪烁</p></div></div>
+          <div class="panel-body">
+            <div class="theme-cards" id="theme-cards">
+              ${themeCard('light', '日间', '浅色内容区，适合演示与打印', 'sun', s.theme)}
+              ${themeCard('dark', '夜间', '深色界面，适合值班与长时间查看', 'moon', s.theme)}
+              ${themeCard('system', '跟随系统', '随操作系统的深浅色设置切换', 'monitor', s.theme)}
+            </div>
+            <div class="settings-actions"><button class="btn" id="save-theme" type="button">保存外观</button><span class="field-help">顶部按钮可快速切换日间 / 夜间</span></div>
+          </div>
+        </section>
+        <section class="panel settings-card">
+          <div class="panel-head"><div><h2>系统信息</h2><p>本地镜像与运行状态</p></div></div>
+          <div class="panel-body"><div class="meta-list">
+            ${settingsMetaRow('应用版本', s.system.app_version || '—')}
+            ${settingsMetaRow('镜像事件', fmtNum(sync.db_count || 0) + ' 条')}
+            ${settingsMetaRow('最近同步', last.finished_at ? fmtFull(last.finished_at) : '等待首次同步')}
+            ${settingsMetaRow('数据区间', (range.min_ts ? fmtFull(range.min_ts) : '—') + ' 至 ' + (range.max_ts ? fmtFull(range.max_ts) : '—'))}
+            ${settingsMetaRow('同步方式', 'SSH + 只读 COPY，每 5 分钟增量')}
+          </div></div>
+        </section>
+      </div>
+      <div class="stack">
+        <section class="panel settings-card">
+          <div class="panel-head"><div><h2>AI 模型</h2><p>通用 OpenAI 兼容接口，用于生成安全研判</p></div><div class="panel-head-side"><span class="status-pill ${statusClass}">${statusText}</span></div></div>
+          <div class="panel-body">
+            <form id="ai-form" class="settings-form" autocomplete="off">
+              <label class="switch-row"><span class="switch"><input id="ai-enabled" type="checkbox" ${ai.enabled ? 'checked' : ''}><i></i></span><span><b>启用 AI 研判</b><small>关闭后不会向模型发送任何数据</small></span></label>
+              <div class="field"><label for="ai-base-url">模型地址</label><input id="ai-base-url" value="${esc(ai.base_url)}" placeholder="https://api.openai.com/v1" autocomplete="url"><span class="field-help">填到 /v1 即可，工作台会自动拼接 /chat/completions</span></div>
+              <div class="field"><label for="ai-model">模型名</label><input id="ai-model" value="${esc(ai.model)}" placeholder="gpt-4o-mini / qwen-plus / 本地模型名"></div>
+              <div class="field"><label for="ai-key">API Key</label><input id="ai-key" type="password" value="" placeholder="${esc(keyPlaceholder)}" autocomplete="new-password"><span class="field-help">留空保留已保存的 Key；服务端只回传掩码</span></div>
+              <div class="form-row">
+                <div class="field"><label for="ai-temperature">温度</label><input id="ai-temperature" type="number" min="0" max="2" step="0.1" value="${esc(String(ai.temperature))}"><span class="field-help">0–2，研判建议 0.2</span></div>
+                <div class="field"><label for="ai-max-tokens">最大输出</label><input id="ai-max-tokens" type="number" min="64" max="8192" step="64" value="${esc(String(ai.max_tokens))}"><span class="field-help">tokens，建议 1200–2000</span></div>
+              </div>
+              <div class="settings-actions"><button class="btn primary" id="ai-save" type="submit">保存配置</button><button class="btn" id="ai-test-btn" type="button">测试连接</button><span class="inline-result" id="ai-test-result"></span></div>
+            </form>
+            <div class="note-box">AI 研判只发送聚合统计（事件数、类型、站点、来源 IP、规则与趋势），不发送请求体、请求头或 payload。模型输出为辅助结论，需人工复核。</div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>`;
+  bindSettings(s);
+}
+function bindSettings(s) {
+  let selectedTheme = s.theme;
+  const cards = $$('#theme-cards [data-theme-choice]');
+  cards.forEach(card => card.addEventListener('click', () => {
+    selectedTheme = card.dataset.themeChoice;
+    cards.forEach(c => c.classList.toggle('active', c === card));
+  }));
+  $('#save-theme').addEventListener('click', async evt => {
+    const btn = evt.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await postJSON('/api/settings', { theme: selectedTheme });
+      state.settings = res.settings;
+      applyTheme(res.settings.theme);
+      toast('外观已保存');
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; }
+  });
+  $('#password-form').addEventListener('submit', async evt => {
+    evt.preventDefault();
+    const form = evt.currentTarget;
+    const btn = form.querySelector('button[type=submit]');
+    const fd = new FormData(form);
+    btn.disabled = true;
+    try {
+      await postJSON('/api/settings/password', { current: String(fd.get('current') || ''), new: String(fd.get('new') || ''), confirm: String(fd.get('confirm') || '') });
+      form.reset();
+      toast('密码已更新，其他会话已失效');
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; }
+  });
+  $('#ai-form').addEventListener('submit', async evt => {
+    evt.preventDefault();
+    const btn = $('#ai-save');
+    btn.disabled = true;
+    try {
+      const res = await postJSON('/api/settings', {
+        theme: selectedTheme,
+        ai: {
+          enabled: $('#ai-enabled').checked,
+          base_url: $('#ai-base-url').value.trim(),
+          model: $('#ai-model').value.trim(),
+          api_key: $('#ai-key').value.trim(),
+          temperature: Number($('#ai-temperature').value),
+          max_tokens: Number($('#ai-max-tokens').value),
+        },
+      });
+      state.settings = res.settings;
+      $('#ai-key').value = '';
+      $('#ai-key').placeholder = res.settings.ai.api_key_set ? '已保存 ' + res.settings.ai.api_key_masked + ' · 留空不修改' : '输入模型服务的 API Key';
+      toast('AI 配置已保存');
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; }
+  });
+  $('#ai-test-btn').addEventListener('click', async evt => {
+    const btn = evt.currentTarget;
+    const result = $('#ai-test-result');
+    btn.disabled = true;
+    result.className = 'inline-result';
+    result.textContent = '连接中…';
+    try {
+      const res = await postJSON('/api/ai/test', {
+        base_url: $('#ai-base-url').value.trim(),
+        model: $('#ai-model').value.trim(),
+        api_key: $('#ai-key').value.trim(),
+      });
+      result.className = 'inline-result ok';
+      result.textContent = '连接成功 · ' + res.model + ' · ' + res.latency_ms + ' ms';
+    } catch (e) {
+      result.className = 'inline-result err';
+      result.textContent = e.message;
+    } finally { btn.disabled = false; }
+  });
+}
+
+/* ---------------- AI analysis ---------------- */
+function aiMetaHTML(meta, base) {
+  const m = meta || {};
+  const b = base || {};
+  const items = [
+    ['模型', m.model || b.model || '—'],
+    ['耗时', m.latency_ms ? fmtNum(m.latency_ms) + ' ms' : '—'],
+    ['事件数', m.events != null ? fmtNum(m.events) : '—'],
+    ['时间范围', m.range_label || b.range_label || '—'],
+    ['生成时间', b.created_at ? fmtFull(b.created_at) : '—'],
+  ];
+  return '<div class="ai-meta-grid">' + items.map(x => `<div><span>${esc(x[0])}</span><b>${esc(String(x[1]))}</b></div>`).join('') + '</div>';
+}
+function aiEmptyHTML() {
+  return `<div class="panel ai-empty"><div class="empty-icon">${icon('ai')}</div><strong>尚未生成研判</strong><p>选择一个时间范围，补充关注点，然后生成。结果只基于本地只读聚合统计。</p></div>`;
+}
+function reportBodyHTML(report, meta, base) {
+  report = report || {};
+  base = base || {};
+  const findings = (report.findings || []).map(item => `<article class="finding"><div class="finding-head"><span class="finding-mark"></span><h3>${esc(item.title || '发现')}</h3></div>${item.detail ? `<p>${esc(item.detail)}</p>` : ''}${item.evidence ? `<div class="evidence"><span>证据</span>${esc(item.evidence)}</div>` : ''}</article>`).join('');
+  const order = { P0: 0, P1: 1, P2: 2 };
+  const recommendations = (report.recommendations || []).slice().sort((a, b) => (order[a.priority] ?? 9) - (order[b.priority] ?? 9)).map(item => `<div class="recommendation"><span class="priority ${String(item.priority || 'P2').toLowerCase()}">${esc(item.priority || 'P2')}</span><div><strong>${esc(item.action || '')}</strong>${item.reason ? `<p>${esc(item.reason)}</p>` : ''}</div></div>`).join('');
+  const caveats = (report.caveats || []).map(x => `<li>${esc(x)}</li>`).join('');
+  const raw = report.raw_text ? `<details class="raw ai-raw"><summary>查看模型原文（非结构化）</summary><pre class="code">${esc(report.raw_text)}</pre></details>` : '';
+  return `<div class="panel ai-report">
+    <div class="ai-report-head"><div><div class="section-kicker">Assisted analysis</div><h2>研判结果</h2><p>${esc(base.range_label || (meta && meta.range_label) || '')}</p></div><span class="status-pill ok">${esc((meta && meta.model) || base.model || '模型')}</span></div>
+    ${aiMetaHTML(meta, base)}
+    <div class="ai-summary"><div class="section-kicker">摘要</div><p>${esc(report.summary || '模型未给出摘要。')}</p></div>
+    <section class="ai-block"><div class="ai-block-head"><h3>发现</h3><span>${fmtNum((report.findings || []).length)} 条</span></div>${findings || '<div class="ai-none">模型未返回结构化发现。</div>'}</section>
+    <section class="ai-block"><div class="ai-block-head"><h3>建议</h3><span>${fmtNum((report.recommendations || []).length)} 条</span></div>${recommendations || '<div class="ai-none">模型未返回结构化建议。</div>'}</section>
+    ${caveats ? `<section class="ai-block"><div class="ai-block-head"><h3>不确定性</h3></div><ul class="caveat-list">${caveats}</ul></section>` : ''}
+    ${raw}
+  </div>`;
+}
+async function renderAI() {
+  const [settingsRes, latestRes] = await Promise.all([api('/api/settings'), api('/api/ai/latest')]);
+  state.settings = settingsRes.settings;
+  const ai = state.settings.ai;
+  const configured = !!(ai.enabled && ai.configured);
+  const latest = latestRes.report;
+  paintSync((state.meta && state.meta.sync) || state.sync);
+  const ranges = [['24h', '24 小时'], ['7d', '7 天'], ['30d', '30 天'], ['all', '全部']];
+  const rangeButtons = ranges.map(x => `<button type="button" data-ai-range="${x[0]}" class="${state.aiRange === x[0] ? 'active' : ''}">${x[1]}</button>`).join('');
+  $('#view').innerHTML = `<div class="fade ai-page">
+    <div class="ai-head"><div><div class="section-kicker">Assisted analysis</div><h2>辅助研判</h2><p>把当前范围的聚合统计交给已配置模型，生成风险摘要、发现与处置建议。</p></div><div class="ai-head-side"><span class="status-pill ${configured ? 'ok' : 'warn'}">${configured ? '模型已就绪' : '模型未就绪'}</span>${configured ? `<span class="ai-model-name">${esc(ai.model)}</span>` : `<a class="panel-link" href="/settings">去设置</a>`}</div></div>
+    ${configured ? '' : `<div class="panel ai-gate"><div class="ai-gate-icon">${icon('settings')}</div><div><strong>还没有可用的模型配置</strong><p>在设置中填写 OpenAI 兼容的模型地址、模型名和 API Key，并启用 AI 研判。未启用前不会发送任何数据。</p></div><a class="btn primary" href="/settings">配置模型</a></div>`}
+    <section class="panel ai-controls">
+      <div class="ai-control-row"><div class="ai-range" id="ai-range" role="group" aria-label="研判时间范围">${rangeButtons}</div><button class="btn primary" id="ai-generate" type="button" ${configured ? '' : 'disabled'}>${icon('ai')}生成研判</button></div>
+      <div class="field"><label for="ai-focus">关注点（可选）</label><input id="ai-focus" maxlength="500" placeholder="例如：优先看高危来源、重复命中的站点，以及规则是否需要调整"></div>
+      <div class="ai-control-foot"><span>只发送聚合统计，不发送请求体、请求头或 payload</span><span id="ai-status">${latest ? '上次生成 ' + fmtFull(latest.created_at) : '尚未生成'}</span></div>
+    </section>
+    <div id="ai-output">${latest ? reportBodyHTML(latest.report, latest.meta || {}, latest) : aiEmptyHTML()}</div>
+  </div>`;
+  bindAI(configured);
+}
+function bindAI(configured) {
+  $$('#ai-range [data-ai-range]').forEach(btn => btn.addEventListener('click', () => {
+    state.aiRange = btn.dataset.aiRange;
+    $$('#ai-range [data-ai-range]').forEach(b => b.classList.toggle('active', b === btn));
+  }));
+  const generate = $('#ai-generate');
+  if (configured) generate.addEventListener('click', runAI);
+}
+async function runAI() {
+  if (state.aiBusy) return;
+  const btn = $('#ai-generate');
+  const status = $('#ai-status');
+  const focus = $('#ai-focus').value.trim();
+  state.aiBusy = true;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner tiny"></span>生成中…';
+  status.textContent = '正在调用模型…';
+  try {
+    const res = await postJSON('/api/ai/analyze', { range: state.aiRange, focus });
+    $('#ai-output').innerHTML = reportBodyHTML(res.report, res.meta, res);
+    status.textContent = '上次生成 ' + fmtFull(res.created_at);
+    toast('研判已生成');
+  } catch (e) {
+    status.textContent = '生成失败';
+    toast(e.message, true);
+  } finally {
+    state.aiBusy = false;
+    btn.disabled = false;
+    btn.innerHTML = icon('ai') + '生成研判';
+  }
+}
+
+/* ---------------- router ---------------- */
+async function loadMeta() {
+  try {
+    state.meta = await api('/api/meta');
+    applyTheme(state.meta.theme || 'light');
+    paintSync(state.meta.sync);
+    $('#nav-log-count').textContent = fmtNum((state.meta.sync || {}).db_count || 0);
+    return state.meta;
+  } catch (e) {
+    if (e.message !== '登录已过期') toast('元数据读取失败：' + e.message, true);
+    return null;
+  }
+}
+async function renderRoute() {
+  if (state.loading) return;
+  state.loading = true;
+  setRouteChrome();
+  const view = $('#view');
+  view.innerHTML = loadingHTML();
+  try {
+    if (state.route === 'overview') await renderOverview();
+    else if (state.route === 'logs') await renderLogsRoute();
+    else if (state.route === 'rules') await renderRules();
+    else if (state.route === 'settings') await renderSettings();
+    else await renderAI();
+  } catch (e) {
+    if (e.message !== '登录已过期') view.innerHTML = errorHTML(e.message);
+  } finally {
+    state.loading = false;
+    $('.sidebar')?.classList.remove('open');
+    $('#menu-btn')?.setAttribute('aria-expanded', 'false');
+  }
+}
+function routeFromPath() {
+  return ({ '/logs': 'logs', '/rules': 'rules', '/ai': 'ai', '/settings': 'settings' })[location.pathname] || 'overview';
+}
+async function init() {
+  state.route = routeFromPath();
+  applyTheme(localStorage.getItem('sl-theme') || document.documentElement.dataset.themeMode || 'light', false);
+  if (state.route === 'logs') readUrl();
+  else {
+    const p = new URLSearchParams(location.search);
+    if (['24h', '7d', '30d'].includes(p.get('range'))) state.range = p.get('range');
+  }
+  paintRange();
+  setRouteChrome();
+  setupShell();
+  await loadMeta();
+  await renderRoute();
+  setInterval(pollSync, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pollSync(); });
+}
+
+init();
+})();

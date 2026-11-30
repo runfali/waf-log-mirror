@@ -1,0 +1,109 @@
+# -*- coding: utf-8 -*-
+import os
+import sqlite3
+import time
+from config import DATA_DIR, DB_PATH
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    event_id TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    host TEXT, src_ip TEXT, country TEXT, province TEXT, city TEXT, asn_org TEXT,
+    attack_type INTEGER, risk_level INTEGER, action INTEGER, rule_id TEXT,
+    policy_name TEXT, url_path TEXT, ja4_fingerprint TEXT, method TEXT,
+    status_code INTEGER, query_string TEXT, payload TEXT, req_body TEXT,
+    req_header TEXT, location TEXT, decode_path TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_events_host ON events(host);
+CREATE INDEX IF NOT EXISTS idx_events_src ON events(src_ip);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(attack_type);
+CREATE INDEX IF NOT EXISTS idx_events_action ON events(action);
+CREATE INDEX IF NOT EXISTS idx_events_risk ON events(risk_level);
+CREATE INDEX IF NOT EXISTS idx_events_rule ON events(rule_id);
+CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    status TEXT NOT NULL,
+    rows INTEGER NOT NULL DEFAULT 0,
+    max_ts INTEGER,
+    error TEXT
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL,
+    range_key TEXT NOT NULL,
+    range_label TEXT NOT NULL,
+    model TEXT NOT NULL,
+    report_json TEXT NOT NULL,
+    meta_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_reports_created ON ai_reports(created_at DESC);
+"""
+
+def connect() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH), timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    conn.commit()
+    try:
+        os.chmod(DB_PATH, 0o600)
+    except OSError:
+        pass
+    for suffix in ("-wal", "-shm"):
+        try:
+            os.chmod(str(DB_PATH) + suffix, 0o600)
+        except OSError:
+            pass
+
+def get_state(conn, key: str, default: str = "0") -> str:
+    row = conn.execute("SELECT value FROM sync_state WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+def set_state(conn, key: str, value: str) -> None:
+    conn.execute("INSERT INTO sync_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+def get_setting(conn, key: str, default: str = "") -> str:
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+def set_setting(conn, key: str, value) -> None:
+    conn.execute(
+        "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (key, str(value), int(time.time())),
+    )
+    conn.commit()
+
+def ensure_settings(conn, defaults: dict) -> None:
+    now = int(time.time())
+    conn.executemany(
+        "INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,?)",
+        [(key, str(value), now) for key, value in defaults.items()],
+    )
+    conn.commit()
+
+def all_settings(conn) -> dict:
+    return {row["key"]: row["value"] for row in conn.execute("SELECT key,value FROM settings")}
+
+def prune_ai_reports(conn, keep: int = 40) -> None:
+    conn.execute(
+        "DELETE FROM ai_reports WHERE id NOT IN "
+        "(SELECT id FROM ai_reports ORDER BY id DESC LIMIT ?)",
+        (max(1, int(keep)),),
+    )
+    conn.commit()
