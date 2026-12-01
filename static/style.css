@@ -701,7 +701,7 @@ html[data-theme="dark"] .theme-card,
 html[data-theme="dark"] .field select,
 html[data-theme="dark"] .field input,
 html[data-theme="dark"] .settings-card .field input,
-html[data-theme="dark"] .settings-card .field select{background:#0d2530;border-color:#24424e;color:var(--ink-2)}
+html[data-theme="dark"] .settings-card .field select{background-color:#0d2530;border-color:#24424e;color:var(--ink-2)}
 html[data-theme="dark"] .range-pills button:hover,
 html[data-theme="dark"] .ai-range button:hover,
 html[data-theme="dark"] .theme-card:hover{background:#12313d;color:var(--ink)}
@@ -713,7 +713,7 @@ html[data-theme="dark"] .btn.primary{background:#0f8f7c;border-color:#0f8f7c;col
 html[data-theme="dark"] .btn.primary:hover{background:#12a48e;border-color:#12a48e}
 html[data-theme="dark"] .btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
 html[data-theme="dark"] .btn.ghost:hover{background:#122a34;color:var(--ink)}
-html[data-theme="dark"] .field select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2393aeba' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")}
+html[data-theme="dark"] .field select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2393aeba' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 9px center}
 html[data-theme="dark"] .field input::placeholder{color:#5e7b88}
 html[data-theme="dark"] .field select:focus,
 html[data-theme="dark"] .field input:focus{border-color:#2c8f86;box-shadow:0 0 0 3px rgba(39,181,157,.12)}
@@ -726,7 +726,7 @@ html[data-theme="dark"] .t-url .m{color:#63828f}
 html[data-theme="dark"] .table-foot{background:#0a1d26;border-top-color:var(--line)}
 html[data-theme="dark"] .pager button:hover:not(:disabled){background:#132f3a;color:var(--ink)}
 html[data-theme="dark"] .pager button.active{background:#16505b;border-color:#16505b;color:#f0fffb}
-html[data-theme="dark"] .page-size select{background:#0d2530;border-color:#24424e;color:var(--ink-2)}
+html[data-theme="dark"] .page-size select{background-color:#0d2530;border-color:#24424e;color:var(--ink-2)}
 html[data-theme="dark"] .badge.high{background:#3a1e1d;color:#f0a19b}
 html[data-theme="dark"] .badge.medium{background:#352a17;color:#e7c17e}
 html[data-theme="dark"] .badge.low{background:#172b35;color:#a4c1cb}

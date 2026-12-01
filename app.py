@@ -733,7 +733,7 @@ def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
     return content, data
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "SafeLineConsole/1.3.1"
+    server_version = "SafeLineConsole/1.3.2"
     sys_version = ""
     protocol_version = "HTTP/1.1"
 

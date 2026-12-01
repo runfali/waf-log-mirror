@@ -20,7 +20,7 @@ def _load_env_file() -> None:
 
 _load_env_file()
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.2"
 AI_TIMEOUT_SECONDS = int(os.environ.get("AI_TIMEOUT_SECONDS", "90"))
 
 BIND_HOST = os.environ.get("BIND_HOST", "0.0.0.0")
