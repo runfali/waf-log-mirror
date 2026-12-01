@@ -4,7 +4,7 @@
 
 WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaitin/SafeLine) 的独立只读观测台。它把雷池的检测日志同步到一台独立的观测机，提供总览、攻击日志、规则分布、数据源诊断与可选的 AI 研判。
 
-> 对外项目名为 **WAF Log Mirror**；为兼容已有部署，代码目录、systemd 服务名与数据库路径仍保留 `safeline-console`。
+> 对外项目名为 **WAF Log Mirror**；仓库目录使用 `waf-log-mirror`，但为兼容已有部署，安装目录、systemd 服务名、运行账号与数据库路径仍保留 `safeline-console`。
 
 它不修改雷池数据库、不创建索引或角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
 
@@ -125,8 +125,8 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 要求：Linux、Python 3.9+、systemd、能 SSH 到雷池主机（或本机可直接执行 psql）。
 
 ```bash
-git clone <your-repo-url> safeline-console
-cd safeline-console
+git clone <your-repo-url> waf-log-mirror
+cd waf-log-mirror
 
 # 方式 A：首次安装时播种数据源（推荐）
 WAF_HOST=waf.example.com SSH_USER=root bash deploy/install.sh
