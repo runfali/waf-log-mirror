@@ -1,0 +1,14 @@
+[Unit]
+Description=Run WAF Log Mirror mirror sync every five minutes
+Documentation=file:/opt/waf-log-mirror/README.md
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=8
+Persistent=true
+Unit=waf-log-mirror-sync.service
+
+[Install]
+WantedBy=timers.target

@@ -43,7 +43,7 @@ from store import (all_settings, connect, ensure_settings, get_setting, init_db,
                    prune_ai_reports, reset_mirror, set_setting)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-LOG = logging.getLogger("safeline-console")
+LOG = logging.getLogger("waf-log-mirror")
 
 COOKIE = "sl_console"
 TZ = timezone(timedelta(hours=8))
@@ -823,7 +823,7 @@ class Handler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
 
         if path == "/healthz":
-            return self._json(200, {"ok": True, "service": "safeline-console"})
+            return self._json(200, {"ok": True, "service": "waf-log-mirror"})
         if path == "/login":
             if self._cookie_user():
                 return self._redirect("/")
@@ -951,7 +951,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _spawn_sync(self):
         env = os.environ.copy()
-        env["SAFELINE_DATA_DIR"] = str(config.DATA_DIR)
+        env["WAF_LOG_MIRROR_DATA_DIR"] = str(config.DATA_DIR)
         subprocess.Popen(
             [sys.executable, str(config.SYNC_SCRIPT)],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1477,7 +1477,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     if not config.SECRET_KEY:
-        LOG.error("SECRET_KEY is empty; set /etc/safeline-console.env")
+        LOG.error("SECRET_KEY is empty; set /etc/waf-log-mirror.env")
         return 2
     conn = connect()
     try:

@@ -1,17 +1,17 @@
 [Unit]
-Description=SafeLine read-only mirror incremental sync
-Documentation=file:/opt/safeline-console/README.md
+Description=WAF Log Mirror read-only mirror incremental sync
+Documentation=file:/opt/waf-log-mirror/README.md
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=safeline-console
-Group=safeline-console
-WorkingDirectory=/opt/safeline-console
-EnvironmentFile=/etc/safeline-console.env
+User=waf-log-mirror
+Group=waf-log-mirror
+WorkingDirectory=/opt/waf-log-mirror
+EnvironmentFile=/etc/waf-log-mirror.env
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/bin/python3 /opt/safeline-console/sync.py
+ExecStart=/usr/bin/python3 /opt/waf-log-mirror/sync.py
 TimeoutStartSec=900
 Nice=10
 IOSchedulingClass=best-effort
@@ -20,7 +20,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
-ReadWritePaths=/var/lib/safeline-console
+ReadWritePaths=/var/lib/waf-log-mirror
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

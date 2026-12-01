@@ -4,7 +4,7 @@
 
 WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaitin/SafeLine) 的独立只读观测台。它把雷池的检测日志同步到一台独立的观测机，提供总览、攻击日志、规则分布、数据源诊断与可选的 AI 研判。
 
-> 对外项目名为 **WAF Log Mirror**；仓库目录使用 `waf-log-mirror`，但为兼容已有部署，安装目录、systemd 服务名、运行账号与数据库路径仍保留 `safeline-console`。
+> 对外项目名与运行标识统一为 **WAF Log Mirror** / `waf-log-mirror`。
 
 它不修改雷池数据库、不创建索引或角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
 
@@ -91,7 +91,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 ### 对工作台自身
 
 - **无修改雷池的写 API**；设置、密码、AI 报告只写本机 SQLite。
-- **凭据**：`SECRET_KEY` 只存在 `/etc/safeline-console.env`（0600/0640）；SSH 密码和粘贴的私钥内容用 `SECRET_KEY` 派生密钥做认证加密后入库，页面只回显“已保存”。工作台不保存数据库密码。
+- **凭据**：`SECRET_KEY` 只存在 `/etc/waf-log-mirror.env`（0600/0640）；SSH 密码和粘贴的私钥内容用 `SECRET_KEY` 派生密钥做认证加密后入库，页面只回显“已保存”。工作台不保存数据库密码。
 - **登录**：PBKDF2-SHA256（260,000 次）+ 随机会话 Cookie；登录失败限流；改密后旧会话失效。
 - **网络**：默认只监听 `0.0.0.0:18081`，但仅允许 `ALLOW_CIDRS` 内的来源；公网访问请放在反向代理/内网网关之后，并终止 TLS。
 - **敏感数据**：CSV 含 `payload` / `req_body` / `req_header` / `rsp_body` 等字段，按敏感数据管理；请求体 16 KB、响应体 16 KB、请求/响应头 4 KB、payload 8 KB、query/location 4/2 KB 截断。
@@ -108,7 +108,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 │            │                 │  SSH(只读) │                          │
 │            ▼                 │ ┌───────►│ docker exec psql         │
 │ SQLite /var/lib/.../        │ │        │   COPY (SELECT ...)      │
-│ safeline.db（本地镜像）      │ │        │   session READ ONLY      │
+│ waf-log-mirror.db（本地镜像）      │ │        │   session READ ONLY      │
 │            ▲                 │ │        │                          │
 │ sync.py  ──┴─────────────────┼─┘        └──────────────────────────┘
 │   每 5 分钟增量同步           │
@@ -117,7 +117,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 
 - **同步**：`sync.py` 通过 SSH 到雷池主机，执行 `docker exec safeline-pg psql`（或配置的 psql 方式）；会话先设只读，再发一条 `COPY (SELECT ...)`。
 - **增量**：以 `created_at`（缺失时回退 `timestamp`）为水位，每次回退 1 小时重叠窗口，按 `event_id` upsert，避免边界漏数。
-- **本地镜像**：SQLite WAL，默认 `/var/lib/safeline-console/safeline.db`；页面只读 SQLite。
+- **本地镜像**：SQLite WAL，默认 `/var/lib/waf-log-mirror/waf-log-mirror.db`；页面只读 SQLite。
 - **切换数据源**：二次确认后在 `sync.lock` 保护下清空 `events` / `sync_state` / `sync_runs` / `ai_reports`，用 `secure_delete` + `VACUUM` 覆写旧页，再重新全量同步。
 
 ## 快速开始
@@ -147,13 +147,13 @@ bash deploy/install.sh
 | `CONSOLE_HOST` | 自动探测 | 凭据文件/提示中的访问地址 |
 | `ALLOW_CIDRS` | RFC1918 + localhost | 允许访问工作台的网段 |
 
-脚本会创建 `safeline-console` 系统账号、安装代码与 systemd 单元、生成登录凭据、启动 API、执行首次同步（若配置了 `WAF_HOST`），并启用 5 分钟 timer。重复执行会更新代码，保留现有 env、本地镜像和密码；升级前建议先备份。
+脚本会创建 `waf-log-mirror` 系统账号、安装代码与 systemd 单元、生成登录凭据、启动 API、执行首次同步（若配置了 `WAF_HOST`），并启用 5 分钟 timer。重复执行会更新代码，保留现有 env、本地镜像和密码；升级前建议先备份。
 
 ### 访问与首次配置
 
 - URL：`http://<console-host>:18081`
 - 账号：`admin`
-- 初始密码：见 `/root/safeline-console-credentials.txt`（0600）
+- 初始密码：见 `/root/waf-log-mirror-credentials.txt`（0600）
 - 仅允许 `ALLOW_CIDRS` 内的来源；登录失败 5 分钟内 8 次会临时限流；会话 12 小时。
 
 首次登录后：
@@ -190,36 +190,36 @@ bash deploy/install.sh
 ## 运维
 
 ```bash
-systemctl status safeline-console.service
-systemctl status safeline-console-sync.timer
-journalctl -u safeline-console.service -f
-journalctl -u safeline-console-sync.service -n 80 --no-pager
+systemctl status waf-log-mirror.service
+systemctl status waf-log-mirror-sync.timer
+journalctl -u waf-log-mirror.service -f
+journalctl -u waf-log-mirror-sync.service -n 80 --no-pager
 curl -fsS http://127.0.0.1:18081/healthz
 
 # 手动同步
-systemctl start safeline-console-sync.service
+systemctl start waf-log-mirror-sync.service
 ```
 
 备份本地镜像（不备份生产）：
 
 ```bash
-systemctl stop safeline-console.service
+systemctl stop waf-log-mirror.service
 python3 - <<'PY'
 import sqlite3
-src = sqlite3.connect('/var/lib/safeline-console/safeline.db')
-dst = sqlite3.connect('/root/safeline-console-backup.db')
+src = sqlite3.connect('/var/lib/waf-log-mirror/waf-log-mirror.db')
+dst = sqlite3.connect('/root/waf-log-mirror-backup.db')
 src.backup(dst)
 dst.close(); src.close()
 PY
-systemctl start safeline-console.service
+systemctl start waf-log-mirror.service
 ```
 
 本地镜像检查：
 
 ```bash
-runuser -u safeline-console -- python3 - <<'PY'
+runuser -u waf-log-mirror -- python3 - <<'PY'
 import sqlite3
-c = sqlite3.connect('/var/lib/safeline-console/safeline.db')
+c = sqlite3.connect('/var/lib/waf-log-mirror/waf-log-mirror.db')
 print(c.execute('select count(*), min(created_at), max(created_at) from events').fetchone())
 print(c.execute('select id, started_at, finished_at, status, rows, error from sync_runs order by id desc limit 5').fetchall())
 PY
@@ -231,9 +231,9 @@ PY
 
 | 现象 | 先看 |
 |---|---|
-| 页面打不开 | `systemctl status safeline-console`；端口是否被占用 |
-| 有页面无数据 | `systemctl status safeline-console-sync`；“数据源诊断”的告警与同步历史 |
-| SSH 失败 | 服务账号能否 SSH：`runuser -u safeline-console -- env HOME=/opt/safeline-console ssh <user>@<host> hostname` |
+| 页面打不开 | `systemctl status waf-log-mirror`；端口是否被占用 |
+| 有页面无数据 | `systemctl status waf-log-mirror-sync`；“数据源诊断”的告警与同步历史 |
+| SSH 失败 | 服务账号能否 SSH：`runuser -u waf-log-mirror -- env HOME=/opt/waf-log-mirror ssh <user>@<host> hostname` |
 | psql 失败 | 容器是否 Up、`docker exec <container> psql -U <user> -d <db> -c 'select 1'` |
 | 数据源测试报“不是只读模式” | 连接串/代理是否改写了会话；工作台会拒绝非只读会话 |
 | schema 报必需字段缺失 | 目标库不像雷池检测日志表；确认库名/表名 |

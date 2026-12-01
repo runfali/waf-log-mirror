@@ -3,10 +3,10 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("SAFELINE_DATA_DIR", "/var/lib/safeline-console"))
-DB_PATH = DATA_DIR / "safeline.db"
+DATA_DIR = Path(os.environ.get("WAF_LOG_MIRROR_DATA_DIR", "/var/lib/waf-log-mirror"))
+DB_PATH = DATA_DIR / "waf-log-mirror.db"
 STATIC_DIR = BASE_DIR / "static"
-ENV_FILE = Path(os.environ.get("SAFELINE_ENV_FILE", "/etc/safeline-console.env"))
+ENV_FILE = Path(os.environ.get("WAF_LOG_MIRROR_ENV_FILE", "/etc/waf-log-mirror.env"))
 
 def _load_env_file() -> None:
     if not ENV_FILE.is_file():

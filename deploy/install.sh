@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WAF Log Mirror installer (SafeLine read-only observation console).
+# WAF Log Mirror installer (read-only WAF observation console).
 # Idempotent: re-running updates code and units, but preserves the existing env,
 # local mirror and credentials.
 #
@@ -9,11 +9,11 @@
 # entered in Settings after the first login.
 set -euo pipefail
 
-APP_DIR="/opt/safeline-console"
-DATA_DIR="/var/lib/safeline-console"
-ENV_FILE="/etc/safeline-console.env"
-CRED_FILE="/root/safeline-console-credentials.txt"
-SERVICE_USER="safeline-console"
+APP_DIR="/opt/waf-log-mirror"
+DATA_DIR="/var/lib/waf-log-mirror"
+ENV_FILE="/etc/waf-log-mirror.env"
+CRED_FILE="/root/waf-log-mirror-credentials.txt"
+SERVICE_USER="waf-log-mirror"
 PORT="${PORT:-18081}"
 WAF_HOST="${WAF_HOST:-}"
 SSH_USER="${SSH_USER:-root}"
@@ -137,14 +137,14 @@ else
 fi
 
 # --- units -----------------------------------------------------------------
-install -m 0644 "${SRC_DIR}/deploy/safeline-console.service" /etc/systemd/system/safeline-console.service
-install -m 0644 "${SRC_DIR}/deploy/safeline-console-sync.service" /etc/systemd/system/safeline-console-sync.service
-install -m 0644 "${SRC_DIR}/deploy/safeline-console-sync.timer" /etc/systemd/system/safeline-console-sync.timer
+install -m 0644 "${SRC_DIR}/deploy/waf-log-mirror.service" /etc/systemd/system/waf-log-mirror.service
+install -m 0644 "${SRC_DIR}/deploy/waf-log-mirror-sync.service" /etc/systemd/system/waf-log-mirror-sync.service
+install -m 0644 "${SRC_DIR}/deploy/waf-log-mirror-sync.timer" /etc/systemd/system/waf-log-mirror-sync.timer
 systemctl daemon-reload
 
 # --- port preflight --------------------------------------------------------
 if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${PORT}$"; then
-  if ! systemctl is-active --quiet safeline-console.service; then
+  if ! systemctl is-active --quiet waf-log-mirror.service; then
     echo "port ${PORT} is occupied by another process" >&2
     ss -ltnp | grep -E "[:.]${PORT}\b" >&2 || true
     exit 1
@@ -153,20 +153,20 @@ fi
 
 # --- start -----------------------------------------------------------------
 echo "[3/5] starting API service"
-systemctl enable safeline-console.service >/dev/null
-systemctl restart safeline-console.service
+systemctl enable waf-log-mirror.service >/dev/null
+systemctl restart waf-log-mirror.service
 sleep 1
 curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null || {
   echo "health check failed; recent logs:" >&2
-  journalctl -u safeline-console.service -n 40 --no-pager >&2 || true
+  journalctl -u waf-log-mirror.service -n 40 --no-pager >&2 || true
   exit 1
 }
 
 echo "[4/5] running initial mirror sync (one-shot)"
 if grep -q '^SSH_HOST=' "${ENV_FILE}" 2>/dev/null; then
-  if ! systemctl start safeline-console-sync.service; then
+  if ! systemctl start waf-log-mirror-sync.service; then
     echo "initial sync failed; recent logs:" >&2
-    journalctl -u safeline-console-sync.service -n 50 --no-pager >&2 || true
+    journalctl -u waf-log-mirror-sync.service -n 50 --no-pager >&2 || true
     echo "API is up; configure or fix the data source in Settings, then sync again." >&2
   fi
 else
@@ -174,7 +174,7 @@ else
 fi
 
 echo "[5/5] enabling five-minute timer"
-systemctl enable --now safeline-console-sync.timer >/dev/null
+systemctl enable --now waf-log-mirror-sync.timer >/dev/null
 
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
   ufw allow "${PORT}/tcp" >/dev/null 2>&1 || true
@@ -186,4 +186,4 @@ echo "WAF Log Mirror is ready."
 echo "  URL:  http://${CONSOLE_HOST}:${PORT}"
 echo "  Credentials: ${CRED_FILE}"
 echo "  Health: curl -fsS http://127.0.0.1:${PORT}/healthz"
-echo "  Logs:   journalctl -u safeline-console.service -f"
+echo "  Logs:   journalctl -u waf-log-mirror.service -f"
