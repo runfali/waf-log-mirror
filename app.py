@@ -1470,7 +1470,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(429, {"ok": False, "message": "已有 AI 请求正在执行，请稍后再试"})
         started = time.time()
         try:
-            content, data = _openai_chat(cfg, [{"role": "user", "content": "请只回复 OK"}], max_tokens=1024, temperature=0)
+            content, data = _openai_chat(cfg, [{"role": "user", "content": "请只回复 OK"}], max_tokens=8192, temperature=0)
             return self._json(200, {
                 "ok": True, "message": "连接成功", "model": cfg["model"],
                 "reply": content[:80], "latency_ms": int((time.time() - started) * 1000),
