@@ -1,17 +1,67 @@
-# 雷池只读观测台（SafeLine Console）
+# 雷池只读观测台（非官方）
 
-一个面向 [SafeLine 雷池 WAF](https://github.com/chaitin/SafeLine) 的只读观测工作台：把检测日志同步到一台独立的观测机，提供总览、攻击日志、规则分布、数据源诊断与可选的 AI 研判。
+面向 [SafeLine / 雷池 WAF](https://github.com/chaitin/SafeLine) 的独立只读观测台。它把雷池的检测日志同步到一台独立的观测机，提供总览、攻击日志、规则分布、数据源诊断与可选的 AI 研判。
 
-它不修改雷池数据库、不创建索引/角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
+它不修改雷池数据库、不创建索引或角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
 
-当前版本：**v1.3.2**
+**版本** v1.3.2 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
 
-## 1. 特性
+> **非官方项目。** 本项目与北京长亭科技有限公司及其 SafeLine / 雷池团队没有隶属、合作、赞助、认证或背书关系。“SafeLine”“雷池”是其各自权利人的商标，本项目仅在说明兼容对象时使用。详见 [NOTICE.md](NOTICE.md) 与 [开源与法律声明](#开源与法律声明)。
+
+## 目录
+
+- [界面预览](#界面预览)
+- [为什么做这个](#为什么做这个)
+- [核心特性](#核心特性)
+- [安全模型](#安全模型)
+- [架构](#架构)
+- [快速开始](#快速开始)
+- [数据源配置](#数据源配置)
+- [AI 研判（可选）](#ai-研判可选)
+- [运维](#运维)
+- [故障排查](#故障排查)
+- [HTTP API](#http-api)
+- [兼容性与已知边界](#兼容性与已知边界)
+- [开源与法律声明](#开源与法律声明)
+- [参与贡献](#参与贡献)
+- [许可证](#许可证)
+
+## 界面预览
+
+> 截图来自测试环境；业务名称、数据源地址和部分 IP 已打码。攻击日志中仍可能保留公网来源 IP、URL 片段等痕迹，公开使用前请替换成自己的演示数据。
+
+<table>
+  <tr>
+    <td width="50%"><img src="img/安全总览.png" alt="安全总览"><br><sub><b>安全总览</b>：KPI、趋势、攻击类型、站点与来源 Top。</sub></td>
+    <td width="50%"><img src="img/攻击日志.png" alt="攻击日志"><br><sub><b>攻击日志</b>：筛选、分页、详情抽屉与 CSV 导出。</sub></td>
+  </tr>
+  <tr>
+    <td><img src="img/规则与情报.png" alt="规则与情报"><br><sub><b>规则与情报</b>：规则命中 Top 100，每页 20 条；攻击类型字典。</sub></td>
+    <td><img src="img/数据源诊断.png" alt="数据源诊断"><br><sub><b>数据源诊断</b>：连接、schema 指纹、缺失列、镜像覆盖与同步历史。</sub></td>
+  </tr>
+  <tr>
+    <td><img src="img/AI研判.png" alt="AI 研判"><br><sub><b>AI 研判</b>：只发送聚合统计，输出保留不确定性，需人工复核。</sub></td>
+    <td><img src="img/设置页.png" alt="设置"><br><sub><b>设置</b>：数据源、账号、主题、AI 与系统信息。</sub></td>
+  </tr>
+</table>
+
+## 为什么做这个
+
+雷池自带控制台适合日常防护，但当你要回答“过去 30 天哪类攻击在增长”“某个来源 IP 还打过哪些站点”“这条事件到底命中了什么、请求和响应长什么样”时，直接在生成库上做大范围筛选、排序和导出并不合适：既增加生产库压力，也不方便把历史数据留在本地做长期对照。
+
+这个工作台把“观测”从“防护”里拆出来：
+
+- **对生产只读**：同步进程使用只读事务，只执行 `COPY (SELECT ...)`，不建表、不建索引、不写配置。
+- **本地可查**：SQLite 镜像保存检测事件与请求上下文，页面查询只打本地库；断网或生产维护时仍可回看。
+- **把一条事件讲清楚**：URL、方法、状态码、命中内容、请求头/体、响应头/体、解码路径，按 `event_id` 关联展示。
+- **升级不慌**：从 `information_schema` 探测列，缺可选列自动填空；雷池升级后通常不需要改代码。
+
+## 核心特性
 
 - **可配置数据源**：设置页填写 SSH / Docker / psql / 数据库参数，保存即生效；支持 SSH + Docker（雷池默认）、SSH + 主机 psql、本机 psql 三种方式。
 - **只读优先**：每个 psql 会话先执行 `SET default_transaction_read_only=on`、`statement_timeout`、`lock_timeout`；不发送任何写语句。
-- **schema 自适应**：从 `information_schema` 探测 `mgt_detect_log_basic` / `mgt_detect_log_detail`；必需列缺失时拒绝连接，可选列缺失时自动填空，雷池升级后通常无需改代码。
-- **完整请求上下文**：URL、方法、状态码、命中内容、请求体、请求头、响应头、响应体、位置与解码路径；详情抽屉按 event_id 查询。
+- **schema 自适应**：探测 `mgt_detect_log_basic` / `mgt_detect_log_detail`；必需列缺失时拒绝连接，可选列缺失时自动填空。
+- **完整请求上下文**：URL、方法、状态码、命中内容、请求体、请求头、响应头、响应体、位置与解码路径；详情抽屉按 `event_id` 查询。
 - **总览与检索**：KPI、小时/天趋势、攻击类型、站点与来源 Top、时间范围、站点/类型/风险/处置/来源/关键词筛选、分页与 CSV 导出。
 - **规则与情报**：规则命中 Top 100，每页 20 条；服务端只查前 100，避免大表全量排序。
 - **AI 研判（可选）**：兼容任意 OpenAI `chat/completions` 接口；只发送聚合统计，不发送请求体/头/payload；输出需人工复核。
@@ -19,7 +69,30 @@
 - **数据源诊断**：连接摘要、schema 指纹与列、缺失列提示、本地镜像覆盖、同步历史与告警。
 - **零第三方 Python 依赖**：标准库 `http.server` + `sqlite3`；本地 SVG 图表，无 CDN、无外部字体。
 
-## 2. 架构
+## 安全模型
+
+### 对生产端
+
+| 控制 | 实现 |
+|---|---|
+| 只读事务 | 每个 psql 会话执行 `SET default_transaction_read_only=on`；任何写语句会被 PostgreSQL 拒绝 |
+| 只发查询 | 只发送 `COPY (SELECT ...)`；不建表、不建索引、不创建角色、不改 WAF/nginx 配置 |
+| 超时保护 | `statement_timeout` 默认 120 秒（可配）；`lock_timeout` 5 秒；空闲事务超时 |
+| 减少排序压力 | 同步 SQL 不带 `ORDER BY`，避免在生成库上做大排序 |
+| 增量窗口 | 以 `created_at`（缺失时回退 `timestamp`）为水位，每次回退 1 小时重叠，按 `event_id` upsert |
+| 初始回溯 | 默认 30 天，可在设置页调整；后续只走增量 |
+
+> 只读事务约束的是 SQL 会话，不会自动降低数据库账号本身的权限。生产环境仍建议给工作台一个仅有 `CONNECT`、`USAGE` 和两张日志表 `SELECT` 权限的数据库角色；`ssh_docker` 方式通过 SSH + Docker 进入容器，SSH 账号的权限也需要单独收紧。
+
+### 对工作台自身
+
+- **无修改雷池的写 API**；设置、密码、AI 报告只写本机 SQLite。
+- **凭据**：`SECRET_KEY` 只存在 `/etc/safeline-console.env`（0600/0640）；SSH 密码和粘贴的私钥内容用 `SECRET_KEY` 派生密钥做认证加密后入库，页面只回显“已保存”。工作台不保存数据库密码。
+- **登录**：PBKDF2-SHA256（260,000 次）+ 随机会话 Cookie；登录失败限流；改密后旧会话失效。
+- **网络**：默认只监听 `0.0.0.0:18081`，但仅允许 `ALLOW_CIDRS` 内的来源；公网访问请放在反向代理/内网网关之后，并终止 TLS。
+- **敏感数据**：CSV 含 `payload` / `req_body` / `req_header` / `rsp_body` 等字段，按敏感数据管理；请求体 16 KB、响应体 16 KB、请求/响应头 4 KB、payload 8 KB、query/location 4/2 KB 截断。
+
+## 架构
 
 ```
 观测机（本工作台）                         雷池 WAF 主机
@@ -41,16 +114,18 @@
 - **同步**：`sync.py` 通过 SSH 到雷池主机，执行 `docker exec safeline-pg psql`（或配置的 psql 方式）；会话先设只读，再发一条 `COPY (SELECT ...)`。
 - **增量**：以 `created_at`（缺失时回退 `timestamp`）为水位，每次回退 1 小时重叠窗口，按 `event_id` upsert，避免边界漏数。
 - **本地镜像**：SQLite WAL，默认 `/var/lib/safeline-console/safeline.db`；页面只读 SQLite。
-- **凭据**：`/etc/safeline-console.env` 保存 `SECRET_KEY`、登录密码哈希等；SSH 密码用 `SECRET_KEY` 派生密钥加密后存本地 SQLite，页面只回显“已保存”。
+- **切换数据源**：二次确认后在 `sync.lock` 保护下清空 `events` / `sync_state` / `sync_runs` / `ai_reports`，用 `secure_delete` + `VACUUM` 覆写旧页，再重新全量同步。
 
-## 3. 部署
+## 快速开始
 
 要求：Linux、Python 3.9+、systemd、能 SSH 到雷池主机（或本机可直接执行 psql）。
 
 ```bash
-# 方式 A：首次安装时播种数据源（推荐）
+git clone <your-repo-url> safeline-console
 cd safeline-console
-WAF_HOST=10.0.0.10 SSH_USER=root bash deploy/install.sh
+
+# 方式 A：首次安装时播种数据源（推荐）
+WAF_HOST=waf.example.com SSH_USER=root bash deploy/install.sh
 
 # 方式 B：先安装，再在页面“设置 → 数据源”里填写
 bash deploy/install.sh
@@ -68,9 +143,9 @@ bash deploy/install.sh
 | `CONSOLE_HOST` | 自动探测 | 凭据文件/提示中的访问地址 |
 | `ALLOW_CIDRS` | RFC1918 + localhost | 允许访问工作台的网段 |
 
-脚本会创建 `safeline-console` 系统账号、安装代码与 systemd 单元、生成登录凭据、启动 API、执行首次同步（若配置了 `WAF_HOST`），并启用 5 分钟 timer。重复执行会更新代码，保留现有 env、本地镜像和密码。
+脚本会创建 `safeline-console` 系统账号、安装代码与 systemd 单元、生成登录凭据、启动 API、执行首次同步（若配置了 `WAF_HOST`），并启用 5 分钟 timer。重复执行会更新代码，保留现有 env、本地镜像和密码；升级前建议先备份。
 
-## 4. 访问与首次配置
+### 访问与首次配置
 
 - URL：`http://<console-host>:18081`
 - 账号：`admin`
@@ -84,7 +159,7 @@ bash deploy/install.sh
 3. 若本地已有数据，切换数据源会二次确认并清空本地镜像、重新全量同步。
 4. “数据源诊断”可查看 schema 指纹、缺失列和同步历史。
 
-## 5. 数据源配置说明
+## 数据源配置
 
 | 连接方式 | 适用场景 | 必填 |
 |---|---|---|
@@ -92,22 +167,23 @@ bash deploy/install.sh
 | `ssh_psql` | 雷池主机可直连 PostgreSQL | SSH 主机/用户/认证、psql 路径、DB 用户/库/主机/端口 |
 | `local_psql` | 工作台与 PostgreSQL 同机 | psql 路径、DB 用户/库/主机/端口 |
 
-- SSH 认证支持私钥路径、直接粘贴私钥内容或密码。粘贴的私钥用 `SECRET_KEY` 派生密钥加密入库（`source_ssh_key_enc`），运行时落到数据目录的 `ssh-keys/<sha256>.key`（目录 0700、文件 0600）；页面只显示“已粘贴（加密）”。同时存在路径和粘贴内容时优先使用粘贴内容；清除粘贴内容后回退到路径。
-- SSH 密码同样加密入库；密码输入框留空表示保留已保存密码。
-- 切换数据源必须二次确认；后端在 `sync.lock` 保护下清空 `events` / `sync_state` / `sync_runs` / `ai_reports`，并用 `secure_delete` + `VACUUM` 覆写旧页，避免旧请求内容残留。
-- 同步只读会话的 `statement_timeout` 默认 120 秒，可在页面调整；`lock_timeout` 固定 5 秒，避免阻塞生产。
-- 首次回溯默认 30 天，可在页面调整；后续走增量。
+- **SSH 认证**支持私钥路径、直接粘贴私钥内容或密码。粘贴的私钥用 `SECRET_KEY` 派生密钥加密入库（`source_ssh_key_enc`），运行时落到数据目录的 `ssh-keys/<sha256>.key`（目录 0700、文件 0600）；页面只显示“已粘贴（加密）”。同时存在路径和粘贴内容时优先使用粘贴内容；清除粘贴内容后回退到路径。
+- **SSH 密码**同样加密入库；密码输入框留空表示保留已保存密码。数据源身份变化（主机、用户、端口、认证方式等）时，必须重新输入密码。
+- **数据库密码不由工作台保存**；`ssh_psql` / `local_psql` 请通过 `.pgpass`、peer/trust 或受限数据库角色解决认证。
+- **切换数据源**必须二次确认；后端在 `sync.lock` 保护下清空本地镜像，并用 `secure_delete` + `VACUUM` 覆写旧页，避免旧请求内容残留。
+- **只读会话**的 `statement_timeout` 默认 120 秒，可在页面调整；`lock_timeout` 固定 5 秒，避免阻塞生产。
+- **首次回溯**默认 30 天，可在页面调整；后续走增量。
 
-## 6. 安全边界
+## AI 研判（可选）
 
-- **生产端**：只发 `SELECT` / `COPY (SELECT ...)`；不改表、索引、角色、防火墙、nginx 或 WAF 配置。
-- **工作台**：无修改雷池的写 API；设置、密码、AI 报告只写本机 SQLite。
-- **导出**：CSV 含 `payload` / `req_body` / `req_header` / `rsp_body` 等敏感字段，请按敏感数据处理。
-- **截断**：请求体 16 KB、响应体 16 KB、请求/响应头 4 KB、payload 8 KB、query/location 4/2 KB，避免镜像无界增长。
-- **密钥**：`SECRET_KEY` 为空时拒绝启动；修改它会导致已保存的 SSH 密码无法解密（需在设置页重新输入）。
-- **网络**：默认仅内网访问；如需 HTTPS，请在前置反向代理终止 TLS，工作台自身保持 HTTP。
+设置页可配置任意 OpenAI 兼容接口：
 
-## 7. 运维
+- Base URL（例如 `https://api.example.com/v1`）、模型名、API Key。
+- 工作台只发送聚合统计（时间范围、事件数、类型/站点/来源 Top、趋势等），**不发送**请求体、请求头、响应体、payload。
+- 报告保存在本地 SQLite，最多保留 40 份；页面会标注“不确定性”，请人工复核。
+- 第三方模型服务仍可能记录请求；不要把 API Key 交给不可信服务，也不要让 AI 成为唯一判断依据。
+
+## 运维
 
 ```bash
 systemctl status safeline-console.service
@@ -118,6 +194,20 @@ curl -fsS http://127.0.0.1:18081/healthz
 
 # 手动同步
 systemctl start safeline-console-sync.service
+```
+
+备份本地镜像（不备份生产）：
+
+```bash
+systemctl stop safeline-console.service
+python3 - <<'PY'
+import sqlite3
+src = sqlite3.connect('/var/lib/safeline-console/safeline.db')
+dst = sqlite3.connect('/root/safeline-console-backup.db')
+src.backup(dst)
+dst.close(); src.close()
+PY
+systemctl start safeline-console.service
 ```
 
 本地镜像检查：
@@ -133,7 +223,7 @@ PY
 
 重置登录密码：登录后在“设置 → 账号安全”修改；忘记密码时删除 `settings` 表中的 `password_hash`，保留 `PASSWORD_HASH` 并重启服务，或用安装脚本重新生成 env（会清空本地密码覆盖）。
 
-## 8. 故障排查
+## 故障排查
 
 | 现象 | 先看 |
 |---|---|
@@ -146,7 +236,9 @@ PY
 | 登录 403 | 来源 IP 是否在 `ALLOW_CIDRS`；`ss -ltnp | grep 18081` |
 | 导出中断 | 用筛选缩小范围；CSV 为 chunked 流式输出 |
 
-## 9. HTTP API（均需登录 Cookie）
+## HTTP API
+
+以下接口均需登录 Cookie：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -157,7 +249,7 @@ PY
 | GET | `/api/meta` | 站点/类型/风险/主题/数据源摘要 |
 | GET | `/api/rules` | 规则与类型分布 |
 | GET | `/api/export` | CSV 流式导出 |
-| GET/POST | `/api/settings` | 主题与 AI 配置 |
+| GET/POST | `/api/settings` | 主题、AI、数据源摘要 |
 | POST | `/api/settings/password` | 修改密码 |
 | POST | `/api/source/test` | 测试数据源（不保存） |
 | POST | `/api/source` | 保存数据源；切换需 `confirm_rebuild=true` |
@@ -169,13 +261,65 @@ PY
 | POST | `/api/ai/test` `/api/ai/analyze` | AI 测试/研判 |
 | GET | `/api/ai/latest` | 最近研判 |
 
-## 10. 已知边界
+## 兼容性与已知边界
 
 - 只适配 SafeLine 的 `mgt_detect_log_basic` / `mgt_detect_log_detail` 结构，不做任意 PostgreSQL 表的 ETL。
-- 不同雷池版本字段可能增减；工作台按列存在性兼容，但不会推断未知字段语义。
-- 本地镜像是观测副本，不替代雷池自身的审计与告警；删除本地库不会影响生产。
+- 不同雷池版本字段可能增减；工作台按列存在性兼容，但不会推断未知字段语义。已在雷池 v9.4.7 / PostgreSQL 15.18 上验证。
+- 初始回溯默认 30 天；历史更久的数据请在设置页调整后再切源重建，或直接查询生产。
+- 本地镜像是观测副本，不替代雷池自身的审计、告警和拦截；删除本地库不会影响生产。
 - AI 输出可能不准确，页面保留“不确定性”，请人工复核。
+- 本项目不是实时告警系统；同步间隔默认 5 分钟，事件进入镜像有延迟。
 
-## 11. 许可证
+## 开源与法律声明
 
-本工作台代码以 MIT 许可证发布。SafeLine 本身是独立项目，遵循其 GPL-3.0 许可证；本项目不包含 SafeLine 源码。
+> 以下是工程侧风险提示，不构成法律意见。公开分发、商业使用或商业集成前，请让法务复核商标、上游许可证、雷池个人版协议与数据合规。
+
+### 非官方声明
+
+本项目是独立第三方工具，与北京长亭科技有限公司及其 SafeLine / 雷池团队没有隶属、合作、赞助、认证或背书关系。项目名称、README、界面中的“SafeLine”“雷池”仅用于说明兼容对象，相关商标、产品名称和品牌归其权利人所有。本项目不使用长亭官方 Logo，也不代表官方发行版。
+
+### 上游许可证
+
+- SafeLine 本身在 GitHub 以 **GPL-3.0** 发布（[仓库](https://github.com/chaitin/SafeLine)、[GPL-3.0 文本](https://www.gnu.org/licenses/gpl-3.0.html)）；GPL-3.0 的权利义务针对 SafeLine 及其衍生作品。
+- 本仓库代码为独立实现，以 **MIT** 发布；不包含 SafeLine 源代码、镜像、官方 Logo 或文档副本。
+- 本仓库通过公开信息与只读 schema 探测实现数据库兼容；表名、列名、攻击类型编号等属于互操作所需的接口信息。
+- 如果你把本仓库与 SafeLine 一起分发，或修改/再分发 SafeLine 本身，请自行遵守 GPL-3.0 与长亭的许可条款。
+
+### 雷池个人版 / 商业授权
+
+- 雷池个人版协议明确禁止商业用途，并限制逆向工程、修改、衍生、再分发等行为；商业环境请购买专业版/商业授权。参考：[个人版使用协议](https://help.waf-ce.chaitin.cn/node/01973fc6-dfad-745a-8bb4-4ceb97fcd967)、[版本与价格](https://waf-ce.chaitin.cn/version)。
+- 注意：SafeLine 公开仓库采用 GPL-3.0，而个人版协议又限制修改、衍生和商业使用；两者对具体场景的适用关系存在不确定性。本项目不作法律判断，商业使用前请让法务确认。
+- 本工具不改变、不绕过、也不替代 SafeLine 的授权；它只读取你已经有权访问的数据库。
+- 不要把本工具用于规避雷池的技术限制或授权限制。
+
+### 商标
+
+“SafeLine”“雷池”等名称、标识和品牌归北京长亭科技有限公司或其关联公司所有。本项目仅在描述兼容对象时使用这些名称，不主张任何商标权，也不表示官方认可。若你 fork 或再分发，请保留本声明，并避免使用长亭 Logo、官方视觉或容易让用户误认为官方产品的名称。参考：[长亭法律声明](https://www.chaitin.cn/html/legal.html)。
+
+### 数据与隐私
+
+- 检测日志可能包含 IP、URL、Header、Body、Cookie、Token 等敏感数据；部署、导出和公开截图前必须脱敏。
+- 本项目默认只把数据写入本地 SQLite；AI 功能只发送聚合统计，不发送请求体/头/payload，但仍需自行评估第三方模型服务的合规性。
+- 截图来自测试环境，已对业务名、数据源地址和部分 IP 打码；仍可能包含公网来源 IP 或 URL 片段，公开前请自行复核或替换。
+- 处理日志时请遵守适用的数据保护法律（如个人信息保护法、GDPR）及你所在组织的安全政策。
+
+### 不是法律意见
+
+以上内容用于帮助理解工程与合规边界，不构成法律意见，也不保证任何特定使用的合法性。若你计划商业分发、商业托管或以本项目为基础提供收费服务，请先取得专业法律意见，并确认雷池商业授权。
+
+## 参与贡献
+
+- 欢迎提交 issue / PR，但请不要粘贴真实日志、IP、域名、Cookie、Token、私钥或生产配置。
+- 提交前至少运行：
+
+```bash
+python3 -m py_compile app.py sync.py store.py config.py source.py crypto.py
+node --check static/app.js
+bash -n deploy/install.sh
+```
+
+- 本项目不接受要求绕过雷池授权、技术限制或生产写权限的贡献。
+
+## 许可证
+
+本工作台代码以 [MIT](LICENSE) 许可证发布。SafeLine 是独立项目，遵循其 GPL-3.0 许可证；本项目不包含 SafeLine 源码。第三方声明与非官方说明见 [NOTICE.md](NOTICE.md)，安全报告方式见 [SECURITY.md](SECURITY.md)。
