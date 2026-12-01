@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SafeLine read-only observation console installer.
+# WAF Log Mirror installer (SafeLine read-only observation console).
 # Idempotent: re-running updates code and units, but preserves the existing env,
 # local mirror and credentials.
 #
@@ -119,7 +119,7 @@ PY
   chown root:"${SERVICE_USER}" "${ENV_FILE}"
   chmod 0640 "${ENV_FILE}"
   {
-    printf 'SafeLine 雷池观测台\n'
+    printf 'WAF Log Mirror（雷池只读观测台）\n'
     printf 'URL:      http://%s:%s\n' "${CONSOLE_HOST}" "${PORT}"
     printf '账号:     admin\n'
     printf '密码:     %s\n' "${ADMIN_PASSWORD}"
@@ -182,7 +182,7 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: 
 fi
 
 echo
-echo "SafeLine console is ready."
+echo "WAF Log Mirror is ready."
 echo "  URL:  http://${CONSOLE_HOST}:${PORT}"
 echo "  Credentials: ${CRED_FILE}"
 echo "  Health: curl -fsS http://127.0.0.1:${PORT}/healthz"

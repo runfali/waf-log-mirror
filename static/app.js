@@ -246,7 +246,7 @@ function setRouteChrome() {
   $('#page-subtitle').textContent = config[1];
   $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.nav === state.route));
   $('#range-pills').hidden = ['rules', 'ai', 'settings', 'diagnostics'].includes(state.route);
-  document.title = config[0] + ' · 雷池观测台';
+  document.title = config[0] + ' · WAF Log Mirror';
 }
 
 /* ---------------- sync ---------------- */
