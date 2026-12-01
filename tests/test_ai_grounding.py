@@ -61,6 +61,18 @@ class ValidatorTest(unittest.TestCase):
         self.assertGreaterEqual(out["_validator"]["metric_mismatch"], 1)
         self.assertTrue(any("指标与事实清单不一致" in c["text"] for c in out["caveats"]))
 
+    def test_list_metric_is_unsupported_not_mismatch(self):
+        report = {"summary": "x", "findings": [{
+            "title": "扫描类型", "detail": "扫描探测 62 条", "evidence_ids": ["F02"],
+            "metrics": [{"fact_id": "F02", "value": 62}],
+        }]}
+        out = app._validate_report(report, FACTS)
+        self.assertEqual(out["findings"][0]["kind"], "inference")
+        self.assertEqual(out["findings"][0]["metrics"], [])
+        self.assertEqual(out["_validator"]["metric_unsupported"], 1)
+        self.assertEqual(out["_validator"]["metric_mismatch"], 0)
+        self.assertTrue(any("列表事实" in c["text"] for c in out["caveats"]))
+
     def test_matching_metric_can_be_fact_and_strength_high(self):
         report = {"summary": "x", "findings": [{
             "title": "高危数", "detail": "高危 10 条", "kind": "fact",

@@ -1040,7 +1040,7 @@ def _validate_report(obj: dict, facts: list, freshness=None) -> dict:
     fact_map = {str(f.get("id")): f for f in (facts or []) if isinstance(f, dict) and f.get("id")}
     issues = {
         "unknown_evidence": 0, "dropped_findings": 0, "downgraded": 0,
-        "metric_mismatch": 0, "scope_limited": 0, "result_claims": 0,
+        "metric_mismatch": 0, "metric_unsupported": 0, "scope_limited": 0, "result_claims": 0,
         "ungrounded_recommendations": 0, "no_findings": 0, "system": 0,
     }
     caveats = []
@@ -1088,10 +1088,13 @@ def _validate_report(obj: dict, facts: list, freshness=None) -> dict:
                 continue
             expected = fact.get("value")
             actual = metric.get("value")
-            if isinstance(expected, (int, float)) and not isinstance(expected, bool) and isinstance(actual, (int, float)):
-                if abs(float(expected) - float(actual)) <= 0.01:
-                    metrics.append({"fact_id": fid, "value": actual})
-                    continue
+            if not isinstance(expected, (int, float)) or isinstance(expected, bool):
+                issues["metric_unsupported"] += 1
+                metric_ok = False
+                continue
+            if isinstance(actual, (int, float)) and abs(float(expected) - float(actual)) <= 0.01:
+                metrics.append({"fact_id": fid, "value": actual})
+                continue
             issues["metric_mismatch"] += 1
             metric_ok = False
         text_all = " ".join(x for x in (title, detail, evidence_text) if x)
@@ -1155,6 +1158,8 @@ def _validate_report(obj: dict, facts: list, freshness=None) -> dict:
         add_caveat("模型引用了不存在的证据编号，已按事实清单忽略。", [])
     if issues["metric_mismatch"]:
         add_caveat("模型给出的部分指标与事实清单不一致，已删除不一致指标并把相关发现降级为推断。", [])
+    if issues["metric_unsupported"]:
+        add_caveat("模型把列表事实写成了指标，已忽略；列表事实只能用证据编号引用。", [])
     if issues["dropped_findings"]:
         add_caveat("部分发现缺少有效证据编号，已丢弃。", [])
     if isinstance(freshness, dict) and freshness.get("stale"):
