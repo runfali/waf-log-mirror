@@ -916,7 +916,7 @@ def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None, t
     return content, data
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WAFLogMirror/1.3.4"
+    server_version = "WAFLogMirror/" + config.APP_VERSION
     sys_version = ""
     protocol_version = "HTTP/1.1"
     timeout = 15

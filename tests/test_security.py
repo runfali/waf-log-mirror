@@ -156,6 +156,7 @@ class HttpPolicyTest(unittest.TestCase):
                 if self.path.endswith("/chat/completions"):
                     self.send_response(302)
                     self.send_header("Location", "/leak")
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                 else:
                     RedirectHandler.leaked = True
