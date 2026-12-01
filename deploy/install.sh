@@ -82,7 +82,7 @@ if [[ -n "${WAF_HOST}" ]]; then
     chown "${SERVICE_USER}:${SERVICE_USER}" "${APP_DIR}/.ssh/known_hosts"
     chmod 0600 "${APP_DIR}/.ssh/known_hosts"
     echo "[1/5] checking SSH as root and service account"
-    ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new "${SSH_HOST}" "hostname" >/dev/null || true
+    ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes "${SSH_HOST}" "hostname" >/dev/null || true
     runuser -u "${SERVICE_USER}" -- env HOME="${APP_DIR}" ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes "${SSH_HOST}" "hostname" >/dev/null || {
       echo "WARNING: SSH preflight as ${SERVICE_USER} failed; configure credentials in Settings." >&2
     }
@@ -113,18 +113,22 @@ PY
     printf 'BIND_PORT=%s\n' "${PORT}"
     printf 'SESSION_HOURS=%s\n' '12'
     printf 'ALLOW_CIDRS=%s\n' "${ALLOW_CIDRS}"
+    printf 'COOKIE_SECURE=%s\n' '0'
+    printf 'AI_ALLOW_PRIVATE_NETWORKS=%s\n' '0'
+    printf 'EVENT_RETENTION_DAYS=%s\n' '90'
+    printf 'SSH_HOST_KEY_CHECKING=%s\n' 'yes'
     printf 'SOURCE_INITIAL_DAYS=%s\n' '30'
     if [[ -n "${SSH_HOST}" ]]; then printf 'SSH_HOST=%s\n' "${SSH_HOST}"; fi
   } > "${ENV_FILE}"
   chown root:"${SERVICE_USER}" "${ENV_FILE}"
   chmod 0640 "${ENV_FILE}"
   {
-    printf 'WAF Log Mirror（雷池只读观测台）\n'
+    printf 'WAF Log Mirror 控制台凭据\n'
     printf 'URL:      http://%s:%s\n' "${CONSOLE_HOST}" "${PORT}"
     printf '账号:     admin\n'
     printf '密码:     %s\n' "${ADMIN_PASSWORD}"
     printf '生成时间: %s\n' "$(date -Is)"
-    printf '\n重置密码：登录后在“设置 → 账号安全”修改。\n'
+    printf '\n首次登录后请在“设置 → 账号安全”修改密码。\n'
   } > "${CRED_FILE}"
   chmod 0600 "${CRED_FILE}"
   unset ADMIN_PASSWORD ADMIN_HASH SECRET

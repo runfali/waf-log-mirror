@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""Security regression tests for the local mirror.
+
+Run from the repository root:
+    python -m unittest discover -s tests -v
+"""
+import csv
+import hashlib
+import hmac
+import io
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+# config/store read this at import time; never touch the real data directory.
+_TEST_DATA = tempfile.mkdtemp(prefix="waf-log-mirror-tests-")
+os.environ["WAF_LOG_MIRROR_DATA_DIR"] = _TEST_DATA
+os.environ["SECRET_KEY"] = "test-secret-key-for-regressions"
+os.environ["WAF_LOG_MIRROR_ENV_FILE"] = os.path.join(_TEST_DATA, "missing.env")
+
+import app  # noqa: E402
+import config  # noqa: E402
+import crypto  # noqa: E402
+import source  # noqa: E402
+import store  # noqa: E402
+
+
+class CryptoTest(unittest.TestCase):
+    def test_roundtrip_and_tamper(self):
+        token = crypto.encrypt("ssh-secret-密码")
+        self.assertNotIn("ssh-secret", token)
+        self.assertEqual(crypto.decrypt(token), "ssh-secret-密码")
+        with self.assertRaises(ValueError):
+            crypto.decrypt(token[:-2] + ("AA" if token[-2:] != "AA" else "BB"))
+
+    def test_legacy_context_still_decrypts(self):
+        raw = "legacy-key".encode("utf-8")
+        nonce = os.urandom(crypto._NONCE_LEN)
+        stream = crypto._keystream(crypto._subkey(b"enc", crypto._LEGACY_CONTEXT), nonce, len(raw))
+        cipher = bytes(a ^ b for a, b in zip(raw, stream))
+        tag = hmac.new(crypto._subkey(b"mac", crypto._LEGACY_CONTEXT), nonce + cipher,
+                       hashlib.sha256).digest()
+        token = "v1:" + __import__("base64").urlsafe_b64encode(nonce + cipher + tag).decode("ascii")
+        self.assertEqual(crypto.decrypt(token), "legacy-key")
+
+
+class SourceCredentialTest(unittest.TestCase):
+    def test_broken_envelope_is_reported_and_not_shown_as_set(self):
+        cfg = source.from_settings({
+            "source_mode": "ssh_docker",
+            "source_auth": "key",
+            "source_ssh_key_enc": "v1:not-a-valid-envelope",
+        })
+        self.assertIn("私钥", cfg["credential_error"])
+        public = source.public(cfg)
+        self.assertFalse(public["ssh_key_set"])
+        self.assertIn("私钥", public["credential_error"])
+
+    def test_valid_pasted_key_is_set_and_hidden(self):
+        encrypted = crypto.encrypt("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n")
+        cfg = source.from_settings({
+            "source_mode": "ssh_docker",
+            "source_auth": "key",
+            "source_ssh_key_enc": encrypted,
+        })
+        public = source.public(cfg)
+        self.assertTrue(public["ssh_key_set"])
+        self.assertTrue(public["ssh_key_pasted"])
+        self.assertEqual(public["ssh_key"], "")
+
+    def test_validate_rejects_bad_psql_and_long_password(self):
+        base = {
+            "mode": "ssh_psql", "ssh_host": "10.0.0.1", "ssh_user": "root",
+            "auth": "password", "ssh_password": "x" * 501,
+            "db_user": "u", "db_name": "d", "psql_path": "/tmp/evil",
+            "db_port": 0, "initial_days": 30, "timeout": 120,
+        }
+        errors = source.validate(base)
+        self.assertTrue(any("过长" in e for e in errors))
+        self.assertTrue(any("psql" in e for e in errors))
+
+    def test_key_mode_requires_key(self):
+        errors = source.validate({
+            "mode": "ssh_psql", "ssh_host": "10.0.0.1", "ssh_user": "root",
+            "auth": "key", "db_user": "u", "db_name": "d",
+            "psql_path": "psql", "db_port": 0, "initial_days": 30, "timeout": 120,
+        })
+        self.assertTrue(any("私钥" in e for e in errors))
+
+    def test_url_path_has_a_bounded_select_expression(self):
+        sql = source.select_sql({"columns": {"basic": {"created_at": {}, "url_path": {}}}, "tables": {}}, 0)
+        self.assertIn("url_path", sql)
+        self.assertIn("8192", sql)
+
+    def test_prune_key_files_keeps_referenced_key(self):
+        folder = Path(config.DATA_DIR) / "ssh-keys"
+        folder.mkdir(parents=True, exist_ok=True)
+        keep = folder / "keep.key"
+        orphan = folder / "orphan.key"
+        tmp = folder / "orphan.tmp"
+        note = folder / "note.txt"
+        for p in (keep, orphan, tmp, note):
+            p.write_text("x", encoding="utf-8")
+            old = time.time() - 7200
+            os.utime(p, (old, old))
+        removed = source.prune_key_files(str(keep), min_age_seconds=0)
+        self.assertEqual(removed, 2)
+        self.assertTrue(keep.exists())
+        self.assertFalse(orphan.exists())
+        self.assertFalse(tmp.exists())
+        self.assertTrue(note.exists())
+
+
+class HttpPolicyTest(unittest.TestCase):
+    def test_base_url_rejects_userinfo_metadata_and_private(self):
+        self.assertFalse(app._valid_base_url("https://user:pass@api.example.com/v1"))
+        self.assertFalse(app._valid_base_url("http://169.254.169.254/latest"))
+        self.assertFalse(app._valid_base_url("http://localhost:8080/v1"))
+        self.assertFalse(app._valid_base_url("http://10.0.0.1/v1"))
+        self.assertTrue(app._valid_base_url("https://api.openai.com/v1"))
+        self.assertFalse(app._valid_base_url("https://api.openai.com:99999/v1"))
+        old = config.AI_ALLOW_PRIVATE_NETWORKS
+        config.AI_ALLOW_PRIVATE_NETWORKS = True
+        try:
+            self.assertFalse(app._valid_base_url("http://169.254.169.254/latest"))
+            self.assertTrue(app._valid_base_url("http://127.0.0.1:8080/v1"))
+        finally:
+            config.AI_ALLOW_PRIVATE_NETWORKS = old
+
+    def test_legacy_ai_key_is_migrated_and_cleared(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        store.init_db(conn)
+        store.set_setting(conn, "ai_api_key", "legacy-plain-key")
+        app._migrate_ai_key(conn)
+        self.assertEqual(store.get_setting(conn, "ai_api_key"), "")
+        self.assertEqual(crypto.decrypt(store.get_setting(conn, "ai_api_key_enc")),
+                         "legacy-plain-key")
+        conn.close()
+
+    def test_openai_chat_does_not_follow_redirect(self):
+        class RedirectHandler(BaseHTTPRequestHandler):
+            leaked = False
+
+            def do_POST(self):
+                if self.path.endswith("/chat/completions"):
+                    self.send_response(302)
+                    self.send_header("Location", "/leak")
+                    self.end_headers()
+                else:
+                    RedirectHandler.leaked = True
+                    self.send_response(200)
+                    self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        old = config.AI_ALLOW_PRIVATE_NETWORKS
+        config.AI_ALLOW_PRIVATE_NETWORKS = True
+        try:
+            cfg = {
+                "base_url": "http://127.0.0.1:%d/v1" % server.server_address[1],
+                "model": "m", "api_key": "k", "temperature": 0, "max_tokens": 16,
+            }
+            with self.assertRaises(RuntimeError) as ctx:
+                app._openai_chat(cfg, [{"role": "user", "content": "hi"}])
+            self.assertIn("HTTP 302", str(ctx.exception))
+            self.assertFalse(RedirectHandler.leaked)
+        finally:
+            config.AI_ALLOW_PRIVATE_NETWORKS = old
+            server.shutdown()
+            server.server_close()
+
+    def test_ai_credentials_require_new_key_for_new_base_url(self):
+        conn = app.connect()
+        try:
+            store.init_db(conn)
+            store.set_setting(conn, "ai_base_url", "https://a.example.com/v1")
+            store.set_setting(conn, "ai_model", "m")
+            store.set_setting(conn, "ai_api_key_enc", crypto.encrypt("saved-key"))
+        finally:
+            conn.close()
+        handler = app.Handler.__new__(app.Handler)
+        with self.assertRaises(ValueError):
+            handler._ai_credentials({"base_url": "https://b.example.com/v1"})
+        cfg = handler._ai_credentials({"base_url": "https://a.example.com/v1"})
+        self.assertEqual(cfg["api_key"], "saved-key")
+
+
+class CsvAndSessionTest(unittest.TestCase):
+    def test_csv_formula_prefix_is_escaped(self):
+        line = app.Handler._csv_line(["=1+1", "+1", "-2", "@x", "normal"])
+        row = next(csv.reader(io.StringIO(line)))
+        self.assertEqual(row, ["'=1+1", "'+1", "'-2", "'@x", "normal"])
+
+    def test_session_claims_require_csrf(self):
+        token = app._sign_session("admin", 3)
+        claims = app._session_claims(token)
+        self.assertEqual(claims["u"], "admin")
+        self.assertGreaterEqual(len(claims["csrf"]), 16)
+        old = app._b64e(json.dumps({"u": "admin", "v": 3,
+                                    "exp": int(time.time()) + 3600},
+                                   separators=(",", ":")).encode("utf-8"))
+        sig = hmac.new(config.SECRET_KEY.encode("utf-8"), old.encode("ascii"), hashlib.sha256).hexdigest()
+        self.assertIsNone(app._session_claims(old + "." + sig))
+        old_secure = config.COOKIE_SECURE
+        config.COOKIE_SECURE = True
+        try:
+            self.assertIn("; Secure", app._session_cookie("admin", 3))
+        finally:
+            config.COOKIE_SECURE = old_secure
+
+
+class ResetTest(unittest.TestCase):
+    def test_reset_clears_events_but_keeps_settings(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        store.init_db(conn)
+        conn.execute(
+            "INSERT INTO events(event_id,created_at,host) VALUES(?,?,?)",
+            ("e1", int(time.time()), "example.com"),
+        )
+        store.set_setting(conn, "theme", "dark")
+        conn.commit()
+        store.reset_mirror(conn)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+        self.assertEqual(store.get_setting(conn, "theme"), "dark")
+        conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

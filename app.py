@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -40,15 +41,16 @@ import crypto
 import source
 from config import ACTION_NAMES, ATTACK_TYPES, RISK_NAMES, rule_label, type_name
 from store import (all_settings, connect, ensure_settings, get_setting, init_db,
-                   prune_ai_reports, reset_mirror, set_setting)
+                   prune_ai_reports, prune_events, reset_mirror, set_setting)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 LOG = logging.getLogger("waf-log-mirror")
 
-COOKIE = "sl_console"
+COOKIE = "waf_log_mirror_session"
 TZ = timezone(timedelta(hours=8))
 LOGIN_WINDOW = 300
 LOGIN_MAX = 8
+MAX_ATTEMPT_IPS = 1024
 ATTEMPTS = defaultdict(list)
 LAST_SYNC_TRIGGER = 0.0
 AI_LOCK = threading.Lock()
@@ -62,6 +64,7 @@ SETTINGS_DEFAULTS = {
     "ai_enabled": "0",
     "ai_base_url": "",
     "ai_api_key": "",
+    "ai_api_key_enc": "",
     "ai_model": "",
     "ai_temperature": "0.2",
     "ai_max_tokens": "1600",
@@ -120,14 +123,20 @@ def _password_ok(conn, password: str) -> bool:
 def _auth_version(conn) -> int:
     return max(1, _int(get_setting(conn, "auth_version", "1"), 1))
 
-def _sign_session(user: str, version: int) -> str:
-    payload = _b64e(json.dumps({"u": user, "v": int(version), "exp": int(time.time()) + config.SESSION_HOURS * 3600},
+def _sign_session(user: str, version: int, csrf: str = "") -> str:
+    csrf = csrf or secrets.token_urlsafe(32)
+    payload = _b64e(json.dumps({"u": user, "v": int(version), "csrf": csrf,
+                               "exp": int(time.time()) + config.SESSION_HOURS * 3600},
                                separators=(",", ":")).encode("utf-8"))
     sig = hmac.new(config.SECRET_KEY.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).hexdigest()
     return payload + "." + sig
 
-def _session_cookie(user: str, version: int) -> str:
-    return COOKIE + "=" + _sign_session(user, version) + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + str(config.SESSION_HOURS * 3600)
+def _session_cookie(user: str, version: int, csrf: str = "") -> str:
+    cookie = (COOKIE + "=" + _sign_session(user, version, csrf) +
+              "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + str(config.SESSION_HOURS * 3600))
+    if config.COOKIE_SECURE:
+        cookie += "; Secure"
+    return cookie
 
 def _session_claims(value: str):
     if not value or "." not in value:
@@ -142,9 +151,10 @@ def _session_claims(value: str):
             return None
         user = str(data.get("u") or "")
         version = int(data.get("v", 0))
-        if not user or version <= 0:
+        csrf = str(data.get("csrf") or "")
+        if not user or version <= 0 or len(csrf) < 16:
             return None
-        return {"u": user, "v": version}
+        return {"u": user, "v": version, "csrf": csrf}
     except Exception:
         return None
 
@@ -253,17 +263,22 @@ def _event_row(row):
     data["action_name"] = ACTION_NAMES.get(_int(data.get("action")), "未知")
     return data
 
+SYNC_STALE_SECONDS = 1800
+
 def _sync_info(conn):
     row = conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
     count = conn.execute("SELECT COUNT(*) AS n, MAX(created_at) AS max_ts FROM events").fetchone()
     latest = dict(row) if row else None
     max_ts = count["max_ts"] if count else None
+    running = bool(latest and latest.get("status") == "running" and
+                   int(latest.get("started_at") or 0) >= int(time.time()) - SYNC_STALE_SECONDS)
     return {
         "last": latest,
         "db_count": count["n"] if count else 0,
         "max_ts": max_ts,
         "lag_seconds": max(0, int(time.time()) - max_ts) if max_ts else None,
-        "running": bool(latest and latest.get("status") == "running"),
+        "running": running,
+        "stale_running": bool(latest and latest.get("status") == "running" and not running),
     }
 
 def _source_schema(raw: dict) -> dict:
@@ -304,14 +319,14 @@ def _source_merge(conn, body: dict):
     new_password = False
     password = payload.get("ssh_password")
     if password is not None and str(password) != "":
-        cfg["ssh_password"] = str(password)[:500]
+        cfg["ssh_password"] = str(password)
         new_password = True
     key_action = ""
     key_text = payload.get("ssh_key_text")
     if key_text is not None:
         text = str(key_text or "").strip()
         if text:
-            cfg["ssh_key_text"] = text[:65536]
+            cfg["ssh_key_text"] = text
             key_action = "new"
         elif payload.get("ssh_key_clear"):
             cfg["ssh_key_text"] = ""
@@ -331,6 +346,8 @@ def _source_merge(conn, body: dict):
             cfg["ssh_password"] = saved.get("ssh_password", "")
     else:
         cfg["ssh_password"] = ""
+    if new_password or key_action in ("new", "clear"):
+        cfg["credential_error"] = ""
     return cfg, raw, new_password, identity_changed, key_action
 
 
@@ -344,12 +361,13 @@ def _settings_write(conn, pairs: dict) -> None:
     conn.commit()
 
 
-def _save_source_settings(conn, cfg: dict, probe: dict, new_password: bool, key_action: str = "") -> None:
+def _save_source_settings(conn, cfg: dict, probe: dict, new_password: bool, key_action: str = "", tested: bool = True) -> None:
     pairs = source.to_settings(cfg)
     pairs["source_fingerprint"] = source.fingerprint(cfg)
     pairs["source_schema_json"] = json.dumps(probe["schema"], ensure_ascii=False, sort_keys=True)
     pairs["source_version"] = str(probe.get("server_version", ""))
-    pairs["source_tested_at"] = str(int(time.time()))
+    if tested:
+        pairs["source_tested_at"] = str(int(time.time()))
     if cfg.get("auth") == "password" and new_password:
         pairs["source_ssh_password_enc"] = crypto.encrypt(cfg.get("ssh_password", ""))
     elif cfg.get("auth") != "password":
@@ -479,26 +497,88 @@ def _mask_key(value: str) -> str:
         return "••••"
     return "••••••••" + value[-4:]
 
+METADATA_HOSTS = {
+    "metadata.google.internal", "metadata.goog", "instance-data",
+    "169.254.169.254", "100.100.100.200", "fd00:ec2::254",
+}
+
+def _ai_host_allowed(host: str) -> bool:
+    if not config.AI_ALLOWED_HOSTS:
+        return True
+    host = (host or "").lower().rstrip(".")
+    for item in config.AI_ALLOWED_HOSTS:
+        item = item.lower().rstrip(".")
+        if item.startswith("."):
+            if host == item[1:] or host.endswith(item):
+                return True
+        elif host == item:
+            return True
+    return False
+
 def _valid_base_url(value: str) -> bool:
     if not value:
         return True
     try:
         parsed = urllib.parse.urlparse(value)
-        return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+        if parsed.username or parsed.password:
+            return False
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if not host:
+            return False
+        try:
+            port = parsed.port
+        except ValueError:
+            return False
+        if port is not None and not 1 <= port <= 65535:
+            return False
+        if host in METADATA_HOSTS:
+            # Cloud metadata endpoints stay blocked even when private
+            # networks are explicitly allowed for a local model.
+            return False
+        if host.endswith(".local") or host == "localhost":
+            return bool(config.AI_ALLOW_PRIVATE_NETWORKS)
+        try:
+            addr = ipaddress.ip_address(host)
+        except ValueError:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", host):
+                return False
+        else:
+            if addr.is_link_local or addr.is_multicast or addr.is_unspecified or addr.is_reserved:
+                return False
+            if (addr.is_private or addr.is_loopback) and not config.AI_ALLOW_PRIVATE_NETWORKS:
+                return False
+        return _ai_host_allowed(host)
     except Exception:
         return False
 
 def _ai_config(conn) -> dict:
     raw = all_settings(conn)
+    api_key = ""
+    api_key_error = ""
+    encrypted = (raw.get("ai_api_key_enc") or "").strip()
+    if encrypted:
+        try:
+            api_key = crypto.decrypt(encrypted)
+        except Exception:
+            api_key_error = "已保存的 API Key 无法解密（SECRET_KEY 可能已更换），请重新填写"
+    else:
+        # Legacy plaintext row; main() migrates it, this keeps reads working
+        # during a rolling restart.
+        api_key = (raw.get("ai_api_key") or "").strip()
+        if api_key:
+            api_key_error = "API Key 仍为旧版明文存储，保存一次设置即可迁移为加密存储"
     ai = {
         "enabled": raw.get("ai_enabled", "0") == "1",
         "base_url": (raw.get("ai_base_url") or "").strip(),
-        "api_key": (raw.get("ai_api_key") or "").strip(),
+        "api_key": api_key,
+        "api_key_error": api_key_error,
         "model": (raw.get("ai_model") or "").strip(),
         "temperature": max(0.0, min(2.0, _float(raw.get("ai_temperature", "0.2"), 0.2))),
         "max_tokens": max(64, min(8192, _int(raw.get("ai_max_tokens", "1600"), 1600))),
     }
-    ai["configured"] = bool(ai["base_url"] and ai["model"] and ai["api_key"])
+    ai["configured"] = bool(ai["base_url"] and ai["model"] and ai["api_key"] and not ai["api_key_error"])
     return ai
 
 def _public_settings(conn) -> dict:
@@ -519,6 +599,7 @@ def _public_settings(conn) -> dict:
             "max_tokens": ai["max_tokens"],
             "api_key_set": bool(ai["api_key"]),
             "api_key_masked": _mask_key(ai["api_key"]),
+            "api_key_error": ai.get("api_key_error", ""),
         },
         "source": _source_summary(conn),
         "system": {
@@ -682,8 +763,14 @@ def _public_report(row) -> dict:
         "model": row["model"], "report": report, "meta": meta,
     }
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
 def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
     base = (cfg.get("base_url") or "").rstrip("/")
+    if not _valid_base_url(base):
+        raise RuntimeError("模型地址不在允许范围")
     if base.endswith("/chat/completions"):
         url = base
     else:
@@ -703,16 +790,13 @@ def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=config.AI_TIMEOUT_SECONDS) as response:
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(request, timeout=config.AI_TIMEOUT_SECONDS) as response:
             raw = response.read(4 * 1024 * 1024)
     except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read(4096).decode("utf-8", "replace")
-        except Exception:
-            pass
-        detail = re.sub(r"\s+", " ", detail).strip()[:300]
-        raise RuntimeError("模型接口返回 HTTP %s%s" % (exc.code, ("：" + detail) if detail else ""))
+        # Never echo the upstream body: it can contain request echoes, keys or
+        # internal URLs.  Redirects are refused by _NoRedirect.
+        raise RuntimeError("模型接口返回 HTTP %s（已拒绝重定向或响应体回显）" % exc.code)
     except urllib.error.URLError as exc:
         raise RuntimeError("连接模型接口失败：%s" % (str(exc.reason)[:200],))
     except Exception as exc:
@@ -733,9 +817,10 @@ def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
     return content, data
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WAFLogMirror/1.3.2"
+    server_version = "WAFLogMirror/1.3.3"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    timeout = 15
 
     def log_message(self, fmt, *args):
         LOG.info("%s - %s", self.address_string(), fmt % args)
@@ -765,7 +850,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(key, value)
         self.end_headers()
 
-    def _cookie_user(self):
+    def _cookie_claims(self):
         raw = self.headers.get("Cookie")
         if not raw:
             return None
@@ -787,17 +872,32 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
         except Exception:
             return None
-        return claims["u"]
+        return claims
+
+    def _cookie_user(self):
+        claims = self._cookie_claims()
+        return claims["u"] if claims else None
 
     def _require_api(self):
         if not _ip_allowed(self.client_address[0]):
             self._json(403, {"error": "forbidden", "message": "来源地址不在允许范围"})
             return None
-        user = self._cookie_user()
-        if not user:
+        claims = self._cookie_claims()
+        if not claims:
             self._json(401, {"error": "unauthorized", "message": "请先登录"})
             return None
-        return user
+        self._claims = claims
+        return claims["u"]
+
+    def _csrf_ok(self):
+        claims = getattr(self, "_claims", None) or {}
+        expected = str(claims.get("csrf") or "")
+        supplied = str(self.headers.get("X-CSRF-Token") or "")
+        return bool(expected) and hmac.compare_digest(expected, supplied)
+
+    def _json_content_type(self):
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        return ctype == "application/json"
 
     def _serve_static(self, path):
         rel = path[len("/static/"):]
@@ -829,6 +929,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._redirect("/")
             return self._serve_page("login.html")
         if path == "/logout":
+            if self._cookie_claims():
+                conn = connect()
+                try:
+                    set_setting(conn, "auth_version", str(_auth_version(conn) + 1))
+                finally:
+                    conn.close()
             self.send_response(302)
             self.send_header("Location", "/login")
             self.send_header("Set-Cookie", COOKIE + "=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
@@ -879,9 +985,23 @@ class Handler(BaseHTTPRequestHandler):
             LOG.exception("api error %s", path)
             return self._json(500, {"error": "internal", "message": str(exc)[:300]})
 
+    def do_HEAD(self):
+        return self.do_GET()
+
     def do_POST(self):
+        # A Handler instance serves every request on a keep-alive connection;
+        # never let the previous request body leak into this one.
+        self.__dict__.pop("_body_cache", None)
         if not _ip_allowed(self.client_address[0]):
+            self.close_connection = True
             return self._json(403, {"error": "forbidden"})
+        if not self._json_content_type():
+            self.close_connection = True
+            return self._json(415, {"error": "unsupported_media_type", "message": "请求必须为 application/json"})
+        # Consume the body before any auth/CSRF rejection.  Otherwise a
+        # rejected keep-alive request leaves JSON in the socket and the next
+        # request line is parsed as a method.
+        self._read_body()
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         if path == "/api/login":
@@ -889,7 +1009,14 @@ class Handler(BaseHTTPRequestHandler):
         user = self._require_api()
         if not user:
             return
+        if not self._csrf_ok():
+            return self._json(403, {"error": "csrf", "message": "请求校验失败，请刷新页面后重试"})
         if path == "/api/logout":
+            conn = connect()
+            try:
+                set_setting(conn, "auth_version", str(_auth_version(conn) + 1))
+            finally:
+                conn.close()
             self.send_response(204)
             self.send_header("Set-Cookie", COOKIE + "=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
             self.send_header("Content-Length", "0")
@@ -916,25 +1043,40 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"error": "not_found"})
 
     def _read_body(self):
+        if hasattr(self, "_body_cache"):
+            return self._body_cache
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
         except Exception:
             length = 0
         if length <= 0 or length > 65536:
+            if length > 65536:
+                self.close_connection = True
+            self._body_cache = None
             return None
         raw = self.rfile.read(length)
         try:
-            return json.loads(raw.decode("utf-8"))
+            self._body_cache = json.loads(raw.decode("utf-8"))
         except Exception:
-            return None
+            self._body_cache = None
+        return self._body_cache
 
     def _login(self):
         ip = self.client_address[0]
         now = time.time()
+        if len(ATTEMPTS) > MAX_ATTEMPT_IPS:
+            for key in list(ATTEMPTS):
+                if not ATTEMPTS[key] or now - ATTEMPTS[key][-1] >= LOGIN_WINDOW:
+                    ATTEMPTS.pop(key, None)
+            while len(ATTEMPTS) > MAX_ATTEMPT_IPS:
+                ATTEMPTS.pop(next(iter(ATTEMPTS)), None)
         ATTEMPTS[ip] = [t for t in ATTEMPTS[ip] if now - t < LOGIN_WINDOW]
         if len(ATTEMPTS[ip]) >= LOGIN_MAX:
             return self._json(429, {"error": "too_many", "message": "尝试次数过多，请稍后再试"})
-        body = self._read_body() or {}
+        body = self._read_body()
+        if not isinstance(body, dict):
+            ATTEMPTS[ip].append(now)
+            return self._json(400, {"error": "invalid_body", "message": "请求格式不正确"})
         username = str(body.get("username") or "")
         password = str(body.get("password") or "")
         conn = connect()
@@ -1033,22 +1175,45 @@ class Handler(BaseHTTPRequestHandler):
                     "new_label": source.label(cfg),
                     "local_count": count,
                 })
-            probe = source.inspect(cfg)
+            credential_changed = bool(new_password or key_action)
+            needs_probe = bool(changed or credential_changed)
+            saved_schema = _source_schema(raw)
+            if needs_probe or not saved_schema:
+                probe = source.inspect(cfg)
+                tested = True
+            else:
+                # No connection change: reuse the stored schema and never
+                # open a new SSH session just because the form was submitted.
+                probe = {"schema": saved_schema, "server_version": raw.get("source_version", "")}
+                tested = False
             if changed:
                 with _sync_guard() as acquired:
                     if not acquired:
                         return self._json(409, {"ok": False, "message": "同步任务正在运行，请稍后再切换数据源"})
-                    old_source = {key: raw.get(key, "") for key in source.SOURCE_KEYS}
-                    _save_source_settings(conn, cfg, probe, new_password, key_action)
+                    old_values = {key: raw.get(key, "") for key in source.SOURCE_KEYS}
+                    old_values.update({key: raw.get(key, "") for key in
+                                       ("source_schema_json", "source_version", "source_tested_at")})
+                    _save_source_settings(conn, cfg, probe, new_password, key_action, tested=tested)
                     try:
                         reset_mirror(conn)
                     except Exception:
-                        _settings_write(conn, old_source)
+                        _settings_write(conn, old_values)
                         raise
             else:
-                _save_source_settings(conn, cfg, probe, new_password, key_action)
+                _save_source_settings(conn, cfg, probe, new_password, key_action, tested=tested)
+            try:
+                source.prune_key_files(source._key_path(cfg))
+            except Exception:
+                LOG.warning("could not prune materialized SSH keys", exc_info=True)
             pub = _source_summary(conn)
-            self._spawn_sync()
+            try:
+                self._spawn_sync()
+            except Exception as exc:
+                LOG.exception("could not start sync after source save")
+                return self._json(502, {
+                    "ok": False, "saved": True, "message": "配置已保存，但同步进程启动失败：%s" % str(exc)[:300],
+                    "source": pub,
+                })
             return self._json(200, {
                 "ok": True,
                 "message": "数据源已保存，同步已开始" if changed else "数据源已保存，正在校验增量",
@@ -1080,7 +1245,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not acquired:
                     return self._json(409, {"ok": False, "message": "同步任务正在运行，请稍后再重建"})
                 reset_mirror(conn)
-            self._spawn_sync()
+            try:
+                self._spawn_sync()
+            except Exception as exc:
+                LOG.exception("could not start sync after rebuild")
+                return self._json(502, {"ok": False, "rebuilt": True, "message": "镜像已清空，但同步进程启动失败：%s" % str(exc)[:300]})
             return self._json(200, {"ok": True, "message": "本地镜像已清空，正在重新同步"})
         except Exception as exc:
             LOG.exception("mirror rebuild failed")
@@ -1128,8 +1297,30 @@ class Handler(BaseHTTPRequestHandler):
             base_url = str(ai.get("base_url", raw.get("ai_base_url", "")) or "").strip()[:500]
             model = str(ai.get("model", raw.get("ai_model", "")) or "").strip()[:200]
             key_input = ai.get("api_key", None)
-            existing_key = raw.get("ai_api_key", "") or ""
-            api_key = existing_key if key_input is None or str(key_input).strip() == "" else str(key_input).strip()[:8192]
+            clear_key = bool(ai.get("clear_api_key"))
+            old_base = (raw.get("ai_base_url") or "").strip().rstrip("/")
+            existing_key = ""
+            existing_key_error = ""
+            encoded_key = (raw.get("ai_api_key_enc") or "").strip()
+            if encoded_key:
+                try:
+                    existing_key = crypto.decrypt(encoded_key)
+                except Exception:
+                    existing_key_error = "已保存的 API Key 无法解密，请重新填写"
+            elif (raw.get("ai_api_key") or "").strip():
+                existing_key = (raw.get("ai_api_key") or "").strip()
+            provided_key = str(key_input).strip()[:8192] if key_input is not None else ""
+            keep_key = not clear_key and not provided_key
+            if clear_key:
+                api_key = ""
+            elif provided_key:
+                api_key = provided_key
+            else:
+                api_key = existing_key
+            if existing_key and not provided_key and not clear_key and base_url.rstrip("/") != old_base:
+                return self._json(400, {"error": "api_key_required", "message": "更换模型地址时必须重新输入 API Key"})
+            if existing_key_error and keep_key and enabled:
+                return self._json(400, {"error": "api_key_broken", "message": existing_key_error})
             try:
                 temperature = float(ai.get("temperature", raw.get("ai_temperature", "0.2")))
                 max_tokens = int(ai.get("max_tokens", raw.get("ai_max_tokens", "1600")))
@@ -1149,8 +1340,20 @@ class Handler(BaseHTTPRequestHandler):
             set_setting(conn, "ai_model", model)
             set_setting(conn, "ai_temperature", str(temperature))
             set_setting(conn, "ai_max_tokens", str(max_tokens))
-            if key_input is not None and str(key_input).strip() != "":
-                set_setting(conn, "ai_api_key", api_key)
+            if clear_key:
+                set_setting(conn, "ai_api_key_enc", "")
+            elif provided_key:
+                set_setting(conn, "ai_api_key_enc", crypto.encrypt(provided_key))
+            elif encoded_key:
+                # Keep the existing envelope (including one that cannot be
+                # decrypted) so a theme-only save never destroys a credential.
+                set_setting(conn, "ai_api_key_enc", encoded_key)
+            elif existing_key:
+                set_setting(conn, "ai_api_key_enc", crypto.encrypt(existing_key))
+            else:
+                set_setting(conn, "ai_api_key_enc", "")
+            # Clear the legacy plaintext column on every save.
+            set_setting(conn, "ai_api_key", "")
             return self._json(200, {"ok": True, "message": "设置已保存", "settings": _public_settings(conn)})
         finally:
             conn.close()
@@ -1189,7 +1392,16 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         base_url = str(body.get("base_url") if body.get("base_url") is not None else saved["base_url"] or "").strip()[:500]
         model = str(body.get("model") if body.get("model") is not None else saved["model"] or "").strip()[:200]
-        api_key = str(body.get("api_key") or "").strip() or saved["api_key"]
+        provided_key = str(body.get("api_key") or "").strip()[:8192]
+        same_target = base_url.rstrip("/") == (saved.get("base_url") or "").rstrip("/")
+        if provided_key:
+            api_key = provided_key
+        elif same_target and saved.get("api_key"):
+            api_key = saved["api_key"]
+        else:
+            raise ValueError("更换模型地址时必须重新输入 API Key")
+        if saved.get("api_key_error") and not provided_key:
+            raise ValueError(saved["api_key_error"])
         cfg = dict(saved)
         cfg.update({"base_url": base_url, "model": model, "api_key": api_key})
         if not _valid_base_url(base_url):
@@ -1378,6 +1590,8 @@ class Handler(BaseHTTPRequestHandler):
             "actions": [{"value": k, "name": v} for k, v in sorted(ACTION_NAMES.items())],
             "range": dict(bounds) if bounds else {},
             "theme": get_setting(conn, "theme", "light"),
+            "csrf_token": str((getattr(self, "_claims", None) or {}).get("csrf") or ""),
+            "account": {"username": config.CONSOLE_USER},
             "app_version": config.APP_VERSION,
             "source": _source_summary(conn),
             "sync": _sync_info(conn),
@@ -1430,6 +1644,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(200, {"rules": rules, "types": types, "sync": _sync_info(conn)})
 
     def _export(self, conn, qs):
+        if self.command == "HEAD":
+            return self._json(405, {"error": "method_not_allowed", "message": "导出接口不支持 HEAD"})
         where, args, _, _, _ = _filters(qs)
         query = (
             "SELECT event_id, created_at, host, src_ip, country, province, city, asn_org, "
@@ -1437,7 +1653,7 @@ class Handler(BaseHTTPRequestHandler):
             "url_path, query_string, payload, req_body, req_header, rsp_header, rsp_body, "
             "location, decode_path FROM events WHERE " + where + " ORDER BY created_at DESC, event_id DESC"
         )
-        filename = "safeline-logs-" + datetime.now(TZ).strftime("%Y%m%d-%H%M") + ".csv"
+        filename = "waf-log-mirror-logs-" + datetime.now(TZ).strftime("%Y%m%d-%H%M") + ".csv"
         self.send_response(200)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", "attachment; filename=\"%s\"" % filename)
@@ -1468,12 +1684,62 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _csv_line(values):
+        # Spreadsheet formula injection: a cell beginning with = + - @ is
+        # executed by Excel on open.  Prefix it with an apostrophe so the
+        # value is treated as text while remaining readable.
+        safe = []
+        for value in values:
+            text = "" if value is None else str(value)
+            if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                text = "'" + text
+            safe.append(text)
         buf = io.StringIO()
-        csv.writer(buf, lineterminator="\r\n").writerow(values)
+        csv.writer(buf, lineterminator="\r\n").writerow(safe)
         return buf.getvalue()
 
     def _write_chunk(self, data: bytes):
         self.wfile.write(("%X\r\n" % len(data)).encode("ascii") + data + b"\r\n")
+
+def _migrate_ai_key(conn) -> None:
+    """Move the legacy plaintext AI key into the encrypted settings row."""
+    raw = all_settings(conn)
+    legacy = (raw.get("ai_api_key") or "").strip()
+    if not legacy:
+        return
+    if not (raw.get("ai_api_key_enc") or "").strip():
+        try:
+            set_setting(conn, "ai_api_key_enc", crypto.encrypt(legacy))
+        except Exception:
+            LOG.error("could not encrypt legacy AI key", exc_info=True)
+            return
+    set_setting(conn, "ai_api_key", "")
+
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+    def __init__(self, server_address, RequestHandlerClass, max_workers: int = 64):
+        self._slots = threading.BoundedSemaphore(max(1, int(max_workers)))
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
 
 def main():
     if not config.SECRET_KEY:
@@ -1483,7 +1749,19 @@ def main():
     try:
         init_db(conn)
         ensure_settings(conn, SETTINGS_DEFAULTS)
+        _migrate_ai_key(conn)
         source.seed_settings(conn)
+        # A SIGKILLed sync leaves a running row; clear it before serving status.
+        conn.execute(
+            "UPDATE sync_runs SET finished_at=?, status='error', error=? "
+            "WHERE status='running' AND started_at < ?",
+            (int(time.time()), "同步进程在完成前退出（超时或被杀）", int(time.time()) - SYNC_STALE_SECONDS),
+        )
+        conn.commit()
+        try:
+            prune_events(conn, config.EVENT_RETENTION_DAYS)
+        except Exception:
+            LOG.warning("event retention cleanup failed", exc_info=True)
         if not get_setting(conn, "password_hash", ""):
             if not config.PASSWORD_HASH:
                 LOG.error("PASSWORD_HASH is empty and no password exists in the local DB")
@@ -1491,7 +1769,7 @@ def main():
             set_setting(conn, "password_hash", config.PASSWORD_HASH)
     finally:
         conn.close()
-    srv = ThreadingHTTPServer((config.BIND_HOST, config.BIND_PORT), Handler)
+    srv = BoundedThreadingHTTPServer((config.BIND_HOST, config.BIND_PORT), Handler, max_workers=64)
     srv.daemon_threads = True
     LOG.info("listening on %s:%s", config.BIND_HOST, config.BIND_PORT)
     try:

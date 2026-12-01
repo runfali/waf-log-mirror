@@ -64,6 +64,21 @@ OPTIONAL_DETAIL = {
 }
 
 TEXT_LIMITS = {
+    # Keep the URL path large enough that a long but legitimate request URL is
+    # not silently cut before it reaches SQLite.  Short identity fields are
+    # bounded as well so a broken upstream row cannot dominate the mirror.
+    "event_id": 512,
+    "host": 1024,
+    "src_ip": 256,
+    "country": 128,
+    "province": 128,
+    "city": 128,
+    "asn_org": 1024,
+    "rule_id": 512,
+    "policy_name": 1024,
+    "url_path": 8192,
+    "ja4_fingerprint": 256,
+    "method": 32,
     "req_header": 4096,
     "rsp_header": 4096,
     "req_body": 16384,
@@ -143,19 +158,20 @@ def default_source() -> dict:
 
 def from_settings(values: dict) -> dict:
     password = ""
+    credential_errors = []
     encrypted = values.get("source_ssh_password_enc", "")
     if encrypted:
         try:
             password = crypto.decrypt(encrypted)
         except Exception:
-            password = ""
+            credential_errors.append("已保存的 SSH 密码无法解密（SECRET_KEY 可能已更换），请重新输入密码")
     key_text = ""
     encrypted_key = values.get("source_ssh_key_enc", "")
     if encrypted_key:
         try:
             key_text = crypto.decrypt(encrypted_key)
         except Exception:
-            key_text = ""
+            credential_errors.append("已保存的 SSH 私钥无法解密（SECRET_KEY 可能已更换），请重新粘贴私钥")
     return {
         "mode": values.get("source_mode", ""),
         "label": values.get("source_label", ""),
@@ -174,6 +190,7 @@ def from_settings(values: dict) -> dict:
         "db_port": _int(values.get("source_db_port", "0"), 0),
         "initial_days": _int(values.get("source_initial_days", "30"), 30),
         "timeout": _int(values.get("source_timeout", "120"), 120),
+        "credential_error": "；".join(credential_errors),
     }
 
 
@@ -253,6 +270,12 @@ def fingerprint(source: dict) -> str:
 
 def validate(source: dict) -> list:
     errors = []
+    credential_error = str(source.get("credential_error") or "")
+    if credential_error:
+        if source.get("auth") == "key" and "私钥" in credential_error:
+            errors.append(credential_error)
+        elif source.get("auth") == "password" and "密码" in credential_error:
+            errors.append(credential_error)
     mode = source.get("mode", "")
     if mode not in MODES:
         return ["请选择数据源连接方式"]
@@ -280,6 +303,8 @@ def validate(source: dict) -> list:
                 errors.append("SSH 私钥内容过长")
         elif not (source.get("ssh_password") or ""):
             errors.append("SSH 密码不能为空")
+        elif len(source.get("ssh_password") or "") > 500:
+            errors.append("SSH 密码内容过长")
     if mode == "ssh_docker":
         container = (source.get("container") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", container or ""):
@@ -290,8 +315,11 @@ def validate(source: dict) -> list:
         if not (source.get("db_name") or "").strip():
             errors.append("数据库名不能为空")
     if mode in ("ssh_psql", "local_psql"):
-        if not (source.get("psql_path") or "").strip():
+        psql_path = (source.get("psql_path") or "").strip()
+        if not psql_path:
             errors.append("psql 路径不能为空")
+        elif not os.path.basename(psql_path).startswith("psql"):
+            errors.append("psql 路径必须以 psql 开头（例如 psql 或 /usr/bin/psql）")
     if _int(source.get("db_port", 0), 0) not in range(0, 65536):
         errors.append("数据库端口无效")
     if not 0 <= _int(source.get("initial_days", 30), 30) <= 3650:
@@ -303,7 +331,12 @@ def validate(source: dict) -> list:
 
 def public(source: dict, values: dict = None) -> dict:
     values = values or {}
-    pasted_key = bool(values.get("source_ssh_key_enc") or (source.get("ssh_key_text") or "").strip())
+    pasted_key = bool((source.get("ssh_key_text") or "").strip())
+    credential_error = str(source.get("credential_error") or "")
+    key_error = "私钥" in credential_error
+    password_error = "密码" in credential_error
+    key_available = pasted_key or bool((source.get("ssh_key") or "").strip())
+    password_available = bool(source.get("ssh_password") or "")
     return {
         "configured": configured(source),
         "label": label(source),
@@ -313,9 +346,10 @@ def public(source: dict, values: dict = None) -> dict:
         "ssh_user": source.get("ssh_user", "root"),
         "auth": source.get("auth", "key"),
         "ssh_key": "" if pasted_key else source.get("ssh_key", ""),
-        "ssh_key_set": bool(pasted_key or (source.get("ssh_key") or "").strip()),
+        "ssh_key_set": bool(key_available and not key_error),
         "ssh_key_pasted": pasted_key,
-        "ssh_password_set": bool(values.get("source_ssh_password_enc") or source.get("ssh_password")),
+        "ssh_password_set": bool(password_available and not password_error),
+        "credential_error": credential_error,
         "container": source.get("container", "safeline-pg"),
         "db_user": source.get("db_user", "safeline-ce"),
         "db_name": source.get("db_name", "safeline-ce"),
@@ -378,14 +412,45 @@ def _key_path(source: dict) -> str:
     return path
 
 
+def prune_key_files(keep_path: str = "", min_age_seconds: int = 3600) -> int:
+    """Delete materialized pasted keys that are no longer referenced.
+
+    Keeps a grace period so a concurrently starting sync cannot lose the key
+    between reading the settings and opening the SSH process.
+    """
+    folder = os.path.join(os.fspath(config.DATA_DIR), "ssh-keys")
+    if not os.path.isdir(folder):
+        return 0
+    keep = os.path.abspath(os.path.expanduser(keep_path)) if keep_path else ""
+    now = time.time()
+    removed = 0
+    for name in os.listdir(folder):
+        if not (name.endswith(".key") or name.endswith(".tmp")):
+            continue
+        full = os.path.join(folder, name)
+        if keep and os.path.abspath(full) == keep:
+            continue
+        try:
+            if now - os.path.getmtime(full) < max(0, int(min_age_seconds)):
+                continue
+            os.unlink(full)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def _ssh_command(source: dict, remote_command: str) -> list:
+    policy = getattr(config, "SSH_HOST_KEY_CHECKING", "yes")
+    if policy not in ("yes", "accept-new", "no"):
+        policy = "yes"
     args = [
         "ssh", "-T",
         "-o", "ConnectTimeout=8",
         "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=2",
         "-o", "LogLevel=ERROR",
-        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "StrictHostKeyChecking=" + policy,
     ]
     if source.get("auth") == "password":
         args += [
@@ -664,7 +729,7 @@ __all__ = [
     "MODES", "AUTHS", "OUTPUT_COLUMNS", "SOURCE_KEYS", "SourceError",
     "default_source", "from_settings", "to_settings", "seed_settings",
     "configured", "label", "fingerprint", "validate", "public", "inspect",
-    "select_sql", "build_command", "stream", "probe_saved",
+    "select_sql", "build_command", "stream", "probe_saved", "prune_key_files",
 ]
 
 

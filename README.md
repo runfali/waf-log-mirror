@@ -8,7 +8,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 
 它不修改雷池数据库、不创建索引或角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
 
-**版本** v1.3.2 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
+**版本** v1.3.3 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
 
 > **非官方项目。** WAF Log Mirror 与北京长亭科技有限公司及其 SafeLine / 雷池团队没有隶属、合作、赞助、认证或背书关系。“SafeLine”“雷池”是其各自权利人的商标，本项目仅在说明兼容对象时使用。详见 [NOTICE.md](NOTICE.md) 与 [开源与法律声明](#开源与法律声明)。
 
@@ -91,10 +91,11 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 ### 对工作台自身
 
 - **无修改雷池的写 API**；设置、密码、AI 报告只写本机 SQLite。
-- **凭据**：`SECRET_KEY` 只存在 `/etc/waf-log-mirror.env`（0600/0640）；SSH 密码和粘贴的私钥内容用 `SECRET_KEY` 派生密钥做认证加密后入库，页面只回显“已保存”。工作台不保存数据库密码。
-- **登录**：PBKDF2-SHA256（260,000 次）+ 随机会话 Cookie；登录失败限流；改密后旧会话失效。
-- **网络**：默认只监听 `0.0.0.0:18081`，但仅允许 `ALLOW_CIDRS` 内的来源；公网访问请放在反向代理/内网网关之后，并终止 TLS。
-- **敏感数据**：CSV 含 `payload` / `req_body` / `req_header` / `rsp_body` 等字段，按敏感数据管理；请求体 16 KB、响应体 16 KB、请求/响应头 4 KB、payload 8 KB、query/location 4/2 KB 截断。
+- **凭据**：`SECRET_KEY` 只存在 `/etc/waf-log-mirror.env`（0600/0640）；SSH 密码、粘贴的私钥内容和 AI API Key 都用 `SECRET_KEY` 派生密钥做认证加密后入库，页面只回显“已保存”。工作台不保存数据库密码。
+- **登录与会话**：PBKDF2-SHA256（260,000 次）+ 随机会话 Cookie；会话内含独立 CSRF token，所有写接口要求 `X-CSRF-Token` 与 `application/json`；登录失败限流；改密或退出后旧会话立即失效。
+- **网络**：默认只监听 `0.0.0.0:18081`，但仅允许 `ALLOW_CIDRS` 内的来源；公网访问请放在反向代理/内网网关之后，并终止 TLS。TLS 由反向代理终止时设置 `COOKIE_SECURE=1`，会话 Cookie 才会带 `Secure`。
+- **敏感数据**：CSV 含 `payload` / `req_body` / `req_header` / `rsp_body` 等字段，按敏感数据管理；请求体 16 KB、响应体 16 KB、请求/响应头 4 KB、payload 8 KB、URL path 8 KB、query/location 4/2 KB 截断。导出时会对以 `= + - @` 开头的单元格做公式转义，避免在 Excel 中执行。
+- **凭据文件**：粘贴私钥会物化为数据目录下 `ssh-keys/<sha256>.key`（目录 0700、文件 0600）；保存新凭据后会清理不再引用的旧 key 文件，备份本地镜像时不要把 `ssh-keys/` 或 `ssh-askpass.sh` 一并打包。
 
 ## 架构
 
@@ -117,7 +118,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 
 - **同步**：`sync.py` 通过 SSH 到雷池主机，执行 `docker exec safeline-pg psql`（或配置的 psql 方式）；会话先设只读，再发一条 `COPY (SELECT ...)`。
 - **增量**：以 `created_at`（缺失时回退 `timestamp`）为水位，每次回退 1 小时重叠窗口，按 `event_id` upsert，避免边界漏数。
-- **本地镜像**：SQLite WAL，默认 `/var/lib/waf-log-mirror/waf-log-mirror.db`；页面只读 SQLite。
+- **本地镜像**：SQLite WAL，默认 `/var/lib/waf-log-mirror/waf-log-mirror.db`；页面查询只读 SQLite，设置、密码与 AI 报告写本地库。事件默认保留 90 天，由 `EVENT_RETENTION_DAYS` 控制。
 - **切换数据源**：二次确认后在 `sync.lock` 保护下清空 `events` / `sync_state` / `sync_runs` / `ai_reports`，用 `secure_delete` + `VACUUM` 覆写旧页，再重新全量同步。
 
 ## 快速开始
@@ -146,6 +147,12 @@ bash deploy/install.sh
 | `SSH_KEY` | 自动查找 | 首次播种时复制的私钥路径 |
 | `CONSOLE_HOST` | 自动探测 | 凭据文件/提示中的访问地址 |
 | `ALLOW_CIDRS` | RFC1918 + localhost | 允许访问工作台的网段 |
+| `COOKIE_SECURE` | 0 | 反向代理终止 TLS 后设为 1，会话 Cookie 加 `Secure` |
+| `SESSION_HOURS` | 12 | 登录会话有效期 |
+| `AI_ALLOWED_HOSTS` | 空 | 可选，逗号分隔的模型主机白名单；支持 `.example.com` 后缀 |
+| `AI_ALLOW_PRIVATE_NETWORKS` | 0 | 允许模型地址指向回环/私网；默认拒绝，避免 SSRF 与 Key 外送 |
+| `EVENT_RETENTION_DAYS` | 90 | 本地事件保留天数；0 表示不自动清理 |
+| `SSH_HOST_KEY_CHECKING` | yes | SSH 主机密钥策略；首次接入请先预置 `known_hosts` |
 
 脚本会创建 `waf-log-mirror` 系统账号、安装代码与 systemd 单元、生成登录凭据、启动 API、执行首次同步（若配置了 `WAF_HOST`），并启用 5 分钟 timer。重复执行会更新代码，保留现有 env、本地镜像和密码；升级前建议先备份。
 
@@ -171,8 +178,10 @@ bash deploy/install.sh
 | `ssh_psql` | 雷池主机可直连 PostgreSQL | SSH 主机/用户/认证、psql 路径、DB 用户/库/主机/端口 |
 | `local_psql` | 工作台与 PostgreSQL 同机 | psql 路径、DB 用户/库/主机/端口 |
 
-- **SSH 认证**支持私钥路径、直接粘贴私钥内容或密码。粘贴的私钥用 `SECRET_KEY` 派生密钥加密入库（`source_ssh_key_enc`），运行时落到数据目录的 `ssh-keys/<sha256>.key`（目录 0700、文件 0600）；页面只显示“已粘贴（加密）”。同时存在路径和粘贴内容时优先使用粘贴内容；清除粘贴内容后回退到路径。
+- **SSH 认证**支持私钥路径、直接粘贴私钥内容或密码。粘贴的私钥用 `SECRET_KEY` 派生密钥加密入库（`source_ssh_key_enc`），运行时落到数据目录的 `ssh-keys/<sha256>.key`（目录 0700、文件 0600）；页面只显示“已粘贴（加密）”。同时存在路径和粘贴内容时优先使用粘贴内容；清除粘贴内容后回退到路径。保存新凭据后会清理不再引用的旧 key 文件。
 - **SSH 密码**同样加密入库；密码输入框留空表示保留已保存密码。数据源身份变化（主机、用户、端口、认证方式等）时，必须重新输入密码。
+- **SSH 主机密钥**默认 `StrictHostKeyChecking=yes`。首次接入前，请以运行账号预置 `known_hosts`：`runuser -u waf-log-mirror -- ssh-keyscan -H <host> >> /opt/waf-log-mirror/.ssh/known_hosts`；确认指纹后再同步。`SSH_HOST_KEY_CHECKING=accept-new` 仅建议在受控内网临时使用。
+- **保存无变化配置**不会重新连接生产库；只有主机/认证/凭据或 schema 变化时才探测。切换数据源仍会二次确认并重建本地镜像。
 - **数据库密码不由工作台保存**；`ssh_psql` / `local_psql` 请通过 `.pgpass`、peer/trust 或受限数据库角色解决认证。
 - **切换数据源**必须二次确认；后端在 `sync.lock` 保护下清空本地镜像，并用 `secure_delete` + `VACUUM` 覆写旧页，避免旧请求内容残留。
 - **只读会话**的 `statement_timeout` 默认 120 秒，可在页面调整；`lock_timeout` 固定 5 秒，避免阻塞生产。
@@ -182,7 +191,9 @@ bash deploy/install.sh
 
 设置页可配置任意 OpenAI 兼容接口：
 
-- Base URL（例如 `https://api.example.com/v1`）、模型名、API Key。
+- Base URL（例如 `https://api.example.com/v1`）、模型名、API Key。Key 加密保存在本地 SQLite，旧版明文行会在启动时自动迁移。
+- 更换 Base URL 时必须重新输入 API Key；测试连接不会把已保存的 Key 发往请求体里的新地址。
+- 默认拒绝回环、私网、链路本地和云元数据地址，避免 SSRF；确需使用本地模型时设置 `AI_ALLOW_PRIVATE_NETWORKS=1`，或用 `AI_ALLOWED_HOSTS` 精确放行。模型请求不跟随重定向，错误信息不回报上游响应体。
 - 工作台只发送聚合统计（时间范围、事件数、类型/站点/来源 Top、趋势等），**不发送**请求体、请求头、响应体、payload。
 - 报告保存在本地 SQLite，最多保留 40 份；页面会标注“不确定性”，请人工复核。
 - 第三方模型服务仍可能记录请求；不要把 API Key 交给不可信服务，也不要让 AI 成为唯一判断依据。
@@ -201,6 +212,8 @@ systemctl start waf-log-mirror-sync.service
 ```
 
 备份本地镜像（不备份生产）：
+
+> 备份产物只包含 SQLite 镜像与设置；不要打包 `ssh-keys/`、`ssh-askpass.sh` 或 `/etc/waf-log-mirror.env`，前者是物化私钥，后者含 `SECRET_KEY`。
 
 ```bash
 systemctl stop waf-log-mirror.service
@@ -237,12 +250,12 @@ PY
 | psql 失败 | 容器是否 Up、`docker exec <container> psql -U <user> -d <db> -c 'select 1'` |
 | 数据源测试报“不是只读模式” | 连接串/代理是否改写了会话；工作台会拒绝非只读会话 |
 | schema 报必需字段缺失 | 目标库不像雷池检测日志表；确认库名/表名 |
-| 登录 403 | 来源 IP 是否在 `ALLOW_CIDRS`；`ss -ltnp | grep 18081` |
+| 登录 403 | 来源 IP 是否在 `ALLOW_CIDRS`；`ss -ltnp \| grep 18081` |
 | 导出中断 | 用筛选缩小范围；CSV 为 chunked 流式输出 |
 
 ## HTTP API
 
-以下接口均需登录 Cookie：
+以下接口均需登录 Cookie；除 `POST /api/login` 外，所有 `POST` 还要求 `Content-Type: application/json`，并携带从 `GET /api/meta` 获取的 `X-CSRF-Token`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -250,7 +263,7 @@ PY
 | GET | `/api/overview` | 总览 |
 | GET | `/api/logs` | 日志筛选/分页 |
 | GET | `/api/log/<event_id>` | 事件详情 |
-| GET | `/api/meta` | 站点/类型/风险/主题/数据源摘要 |
+| GET | `/api/meta` | 站点/类型/风险/主题/数据源摘要与 `csrf_token` |
 | GET | `/api/rules` | 规则与类型分布 |
 | GET | `/api/export` | CSV 流式导出 |
 | GET/POST | `/api/settings` | 主题、AI、数据源摘要 |

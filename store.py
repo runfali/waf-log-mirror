@@ -121,11 +121,19 @@ def reset_mirror(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA secure_delete=ON")
     except sqlite3.Error:
         pass
-    conn.execute("DELETE FROM events")
-    conn.execute("DELETE FROM sync_state")
-    conn.execute("DELETE FROM sync_runs")
-    conn.execute("DELETE FROM ai_reports")
-    conn.commit()
+    # Explicit transaction: a failure must leave the old mirror intact rather
+    # than half-cleared.  BEGIN IMMEDIATE also stops a concurrent writer from
+    # interleaving rows while the mirror is being swapped.
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM events")
+        conn.execute("DELETE FROM sync_state")
+        conn.execute("DELETE FROM sync_runs")
+        conn.execute("DELETE FROM ai_reports")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     try:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         conn.execute("VACUUM")
@@ -133,6 +141,16 @@ def reset_mirror(conn: sqlite3.Connection) -> None:
         # secure_delete already zeroed deleted cells; a later checkpoint will
         # finish the job if a reader briefly holds the database.
         pass
+
+def prune_events(conn, days: int = 90) -> int:
+    """Drop local events older than the retention window. Remote data is untouched."""
+    days = max(0, int(days or 0))
+    if days <= 0:
+        return 0
+    cutoff = int(time.time()) - days * 86400
+    cur = conn.execute("DELETE FROM events WHERE created_at < ?", (cutoff,))
+    conn.commit()
+    return cur.rowcount or 0
 
 def prune_ai_reports(conn, keep: int = 40) -> None:
     conn.execute(

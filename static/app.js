@@ -20,6 +20,7 @@ const state = {
   settings: null,
   aiRange: 'all',
   aiBusy: false,
+  csrfToken: '',
 };
 const COLORS = ['#0d9b86', '#3278d4', '#cf8d24', '#d95d55', '#7765c9', '#5f8496', '#a5b8c2'];
 const dateShortFmt = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' });
@@ -125,7 +126,9 @@ async function api(path, options = {}) {
   return data;
 }
 function postJSON(path, body) {
-  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  const headers = { 'Content-Type': 'application/json' };
+  if (state.csrfToken) headers['X-CSRF-Token'] = state.csrfToken;
+  return api(path, { method: 'POST', headers, body: JSON.stringify(body || {}) });
 }
 
 /* ---------------- theme ---------------- */
@@ -136,7 +139,7 @@ function applyTheme(mode, cache = true) {
   const resolved = mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
   document.documentElement.dataset.theme = resolved;
   document.documentElement.dataset.themeMode = mode;
-  if (cache) { try { localStorage.setItem('sl-theme', mode); } catch (e) {} }
+  if (cache) { try { localStorage.setItem('waf-theme', mode); } catch (e) {} }
   const btn = $('#theme-btn');
   if (btn) {
     btn.innerHTML = icon(resolved === 'dark' ? 'sun' : 'moon');
@@ -288,7 +291,7 @@ async function triggerSync() {
   const btn = $('#sync-btn');
   btn.disabled = true;
   try {
-    const res = await api('/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const res = await postJSON('/api/sync', {});
     toast(res.message || '同步已开始');
     state.wasRunning = true;
     setTimeout(pollSync, 1200);
@@ -727,6 +730,7 @@ function neutralBrand(value) {
   return String(value == null ? '' : value).replace(/SafeLine/gi, 'WAF').replace(/雷池/g, 'WAF');
 }
 function sourceStatus(s) {
+  if (s && s.credential_error) return { cls: 'err', text: '凭据异常' };
   if (!s || !s.configured) return { cls: 'warn', text: '未配置' };
   if (s.schema_warnings && s.schema_warnings.length) return { cls: 'warn', text: '已连接 · 有兼容提示' };
   return { cls: 'ok', text: '已连接' };
@@ -742,6 +746,7 @@ function sourceCardHTML(s) {
   return `<section class="panel settings-card source-card">
     <div class="panel-head"><div><h2>数据源</h2><p>只读连接 WAF PostgreSQL；保存后立即生效，可随时切换</p></div><div class="panel-head-side"><span class="status-pill ${status.cls}">${status.text}</span><a class="panel-link" href="/diagnostics">数据源诊断</a></div></div>
     <div class="panel-body">
+      ${src.credential_error ? `<div class="inline-result err" style="margin-bottom:12px">${esc(src.credential_error)}</div>` : ''}
       <form id="source-form" class="settings-form" autocomplete="off">
         <div class="form-row three">
           <div class="field"><label for="src-mode">连接方式</label><select id="src-mode"><option value="ssh_docker" ${mode === 'ssh_docker' ? 'selected' : ''}>SSH + Docker（容器内 psql）</option><option value="ssh_psql" ${mode === 'ssh_psql' ? 'selected' : ''}>SSH + 主机 psql</option><option value="local_psql" ${mode === 'local_psql' ? 'selected' : ''}>本机 psql</option></select><span class="field-help">推荐 SSH + Docker，与容器化 WAF 部署方式一致</span></div>
@@ -929,7 +934,8 @@ async function renderSettings() {
               <label class="switch-row"><span class="switch"><input id="ai-enabled" type="checkbox" ${ai.enabled ? 'checked' : ''}><i></i></span><span><b>启用 AI 研判</b><small>关闭后不会向模型发送任何数据</small></span></label>
               <div class="field"><label for="ai-base-url">模型地址</label><input id="ai-base-url" value="${esc(ai.base_url)}" placeholder="https://api.openai.com/v1" autocomplete="url"><span class="field-help">填到 /v1 即可，工作台会自动拼接 /chat/completions</span></div>
               <div class="field"><label for="ai-model">模型名</label><input id="ai-model" value="${esc(ai.model)}" placeholder="gpt-4o-mini / qwen-plus / 本地模型名"></div>
-              <div class="field"><label for="ai-key">API Key</label><input id="ai-key" type="password" value="" placeholder="${esc(keyPlaceholder)}" autocomplete="new-password"><span class="field-help">留空保留已保存的 Key；服务端只回传掩码</span></div>
+              <div class="field"><label for="ai-key">API Key</label><input id="ai-key" type="password" value="" placeholder="${esc(keyPlaceholder)}" autocomplete="new-password"><span class="field-help">留空保留已保存的 Key；服务端只回传掩码</span>${ai.api_key_error ? `<span class="inline-result err">${esc(ai.api_key_error)}</span>` : ''}</div>
+              ${ai.api_key_set ? '<div class="field"><label class="checkline"><input id="ai-key-clear" type="checkbox"> 清除已保存的 API Key</label><span class="field-help">清除后 AI 研判会因缺少 Key 而停止</span></div>' : ''}
               <div class="form-row">
                 <div class="field"><label for="ai-temperature">温度</label><input id="ai-temperature" type="number" min="0" max="2" step="0.1" value="${esc(String(ai.temperature))}"><span class="field-help">0–2，研判建议 0.2</span></div>
                 <div class="field"><label for="ai-max-tokens">最大输出</label><input id="ai-max-tokens" type="number" min="64" max="8192" step="64" value="${esc(String(ai.max_tokens))}"><span class="field-help">tokens，建议 1200–2000</span></div>
@@ -988,6 +994,7 @@ function bindSettings(s) {
           base_url: $('#ai-base-url').value.trim(),
           model: $('#ai-model').value.trim(),
           api_key: $('#ai-key').value.trim(),
+          clear_api_key: !!$('#ai-key-clear')?.checked,
           temperature: Number($('#ai-temperature').value),
           max_tokens: Number($('#ai-max-tokens').value),
         },
@@ -1177,9 +1184,12 @@ async function renderDiagnostics() {
 async function loadMeta() {
   try {
     state.meta = await api('/api/meta');
+    state.csrfToken = state.meta.csrf_token || '';
     applyTheme(state.meta.theme || 'light');
     paintSync(state.meta.sync);
     $('#nav-log-count').textContent = fmtNum((state.meta.sync || {}).db_count || 0);
+    const account = (state.meta.account || {}).username;
+    if (account) { const el = $('#account-name'); if (el) el.textContent = account; }
     return state.meta;
   } catch (e) {
     if (e.message !== '登录已过期') toast('元数据读取失败：' + e.message, true);
@@ -1212,7 +1222,7 @@ function routeFromPath() {
 }
 async function init() {
   state.route = routeFromPath();
-  applyTheme(localStorage.getItem('sl-theme') || document.documentElement.dataset.themeMode || 'light', false);
+  applyTheme(localStorage.getItem('waf-theme') || document.documentElement.dataset.themeMode || 'light', false);
   if (state.route === 'logs') readUrl();
   else {
     const p = new URLSearchParams(location.search);

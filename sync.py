@@ -19,13 +19,23 @@ try:
 except ImportError:  # development on Windows; production runs on Linux
     fcntl = None
 
+import config
 import source
 from config import DATA_DIR
-from store import all_settings, connect, get_setting, get_state, init_db, set_setting, set_state
+from store import (all_settings, connect, get_setting, get_state, init_db, prune_events,
+                   set_setting, set_state)
 
 EXPECTED_COLUMNS = len(source.OUTPUT_COLUMNS)
 OVERLAP_SECONDS = 3600
 BATCH_SIZE = 500
+SYNC_STALE_SECONDS = 1800
+
+# COPY can legitimately carry a large payload or request body.  Python's csv
+# module defaults to 131072 bytes per field, which used to fail mid-stream.
+try:
+    csv.field_size_limit(4 * 1024 * 1024)
+except OverflowError:
+    csv.field_size_limit(1024 * 1024)
 
 UPSERT = """INSERT INTO events (
 event_id,created_at,host,src_ip,country,province,city,asn_org,attack_type,risk_level,action,
@@ -104,6 +114,8 @@ def pull(conn, cfg, schema, start_ts):
         if code != 0:
             raise source.SourceError("同步进程失败（exit %s）：%s" % (code, source._scrub(err, cfg)))
         return rows, max_ts
+    except csv.Error as exc:
+        raise source.SourceError("CSV 解析失败（字段过大或格式异常）：%s" % str(exc)[:300])
     finally:
         killer.cancel()
         if proc.poll() is None:
@@ -143,6 +155,9 @@ def _load(conn):
     cfg = source.from_settings(values)
     if not source.configured(cfg):
         raise source.SourceError("数据源未配置，请先在设置页填写连接信息")
+    errors = source.validate(cfg)
+    if errors:
+        raise source.SourceError("；".join(errors))
     return cfg, values
 
 
@@ -165,6 +180,14 @@ def main():
             return 0
     conn = connect()
     init_db(conn)
+    # A process killed with SIGKILL never updates its run row.  Mark abandoned
+    # runs as errors so the UI does not report "running" forever.
+    conn.execute(
+        "UPDATE sync_runs SET finished_at=?, status='error', error=? "
+        "WHERE status='running' AND started_at < ?",
+        (int(time.time()), "同步进程在完成前退出（超时或被杀）", int(time.time()) - SYNC_STALE_SECONDS),
+    )
+    conn.commit()
     run_id = None
     rows = 0
     max_ts = 0
@@ -212,6 +235,12 @@ def main():
             (int(time.time()), rows, max_ts or None, run_id),
         )
         conn.commit()
+        try:
+            removed = prune_events(conn, config.EVENT_RETENTION_DAYS)
+            if removed:
+                print("pruned old events=%s" % removed, flush=True)
+        except Exception as exc:
+            print("event retention skipped: %s" % str(exc)[:200], file=sys.stderr, flush=True)
         print("sync ok rows=%s max_ts=%s source=%s" % (rows, max_ts, current_fp), flush=True)
         return 0
     except Exception as exc:
