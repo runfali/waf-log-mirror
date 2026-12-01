@@ -6,6 +6,6 @@ __pycache__/
 *.db-shm
 *.log
 .env
-safeline-console.env
+waf-log-mirror.env
 node_modules/
 .playwright-mcp/
