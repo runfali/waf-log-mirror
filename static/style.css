@@ -467,7 +467,7 @@ details.raw pre{border:0;border-top:1px solid var(--line);border-radius:0;max-he
 .source-status{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)}
 .settings-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}
 .settings-actions .field-help{margin-left:2px}
-.source-card .form-row[hidden],.source-card .field[hidden],.source-card [data-src-ssh][hidden],.source-card [data-src-key][hidden],.source-card [data-src-password][hidden],.source-card [data-src-docker][hidden]{display:none!important}
+.source-card .form-row[hidden],.source-card .field[hidden],.source-card [data-src-ssh][hidden],.source-card [data-src-key][hidden],.source-card [data-src-key-clear][hidden],.source-card [data-src-password][hidden],.source-card [data-src-docker][hidden]{display:none!important}
 .source-card .status-pill{white-space:nowrap}
 html[data-theme="dark"] .source-group{background:#0b222c;border-color:#1d3742}
 .source-key-textarea{width:100%;min-height:92px;resize:vertical;border:1px solid #d7e5ec;border-radius:9px;background:#fff;padding:10px 11px;font-family:var(--mono);font-size:10.5px;line-height:1.6;color:var(--ink);transition:border-color .15s,box-shadow .15s}

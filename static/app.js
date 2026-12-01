@@ -762,7 +762,7 @@ function sourceCardHTML(s) {
               <span class="field-help">${keyHelp}</span>
             </div>
           </div>
-          <div class="form-row" data-src-key ${pasted ? '' : 'hidden'}>
+          <div class="form-row" data-src-key-clear data-pasted="${pasted ? '1' : '0'}" ${pasted ? '' : 'hidden'}>
             <label class="checkline"><input type="checkbox" id="src-key-clear"> 清除已保存的私钥内容，改用路径</label>
           </div>
         </div>
@@ -815,6 +815,7 @@ function bindSource() {
     $$('[data-src-ssh]').forEach(el => { el.hidden = mode === 'local_psql'; });
     $$('[data-src-docker]').forEach(el => { el.hidden = mode !== 'ssh_docker'; });
     $$('[data-src-key]').forEach(el => { el.hidden = auth !== 'key'; });
+    $$('[data-src-key-clear]').forEach(el => { el.hidden = auth !== 'key' || el.dataset.pasted !== '1'; });
     $$('[data-src-password]').forEach(el => { el.hidden = auth !== 'password'; });
   };
   $('#src-mode').addEventListener('change', syncVisibility);
