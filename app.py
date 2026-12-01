@@ -67,7 +67,10 @@ SETTINGS_DEFAULTS = {
     "ai_api_key_enc": "",
     "ai_model": "",
     "ai_temperature": "0.2",
-    "ai_max_tokens": "1600",
+    "ai_max_tokens": str(config.AI_DEFAULT_MAX_TOKENS),
+    "ai_reasoning_effort": config.AI_DEFAULT_REASONING_EFFORT,
+    "ai_timeout_seconds": str(config.AI_TIMEOUT_SECONDS),
+    "ai_settings_version": "1",
 }
 
 STATIC_TYPES = {
@@ -574,6 +577,13 @@ def _ai_config(conn) -> dict:
         api_key = (raw.get("ai_api_key") or "").strip()
         if api_key:
             api_key_error = "API Key 仍为旧版明文存储，保存一次设置即可迁移为加密存储"
+    effort = (raw.get("ai_reasoning_effort") or config.AI_DEFAULT_REASONING_EFFORT).strip().lower()
+    if effort not in config.AI_REASONING_EFFORTS:
+        effort = config.AI_DEFAULT_REASONING_EFFORT
+    timeout_seconds = _int(
+        raw.get("ai_timeout_seconds", str(config.AI_TIMEOUT_SECONDS)),
+        config.AI_TIMEOUT_SECONDS,
+    )
     ai = {
         "enabled": raw.get("ai_enabled", "0") == "1",
         "base_url": (raw.get("ai_base_url") or "").strip(),
@@ -581,7 +591,18 @@ def _ai_config(conn) -> dict:
         "api_key_error": api_key_error,
         "model": (raw.get("ai_model") or "").strip(),
         "temperature": max(0.0, min(2.0, _float(raw.get("ai_temperature", "0.2"), 0.2))),
-        "max_tokens": max(64, min(8192, _int(raw.get("ai_max_tokens", "1600"), 1600))),
+        "max_tokens": max(
+            64,
+            min(
+                config.AI_MAX_TOKENS,
+                _int(raw.get("ai_max_tokens", str(config.AI_DEFAULT_MAX_TOKENS)), config.AI_DEFAULT_MAX_TOKENS),
+            ),
+        ),
+        "reasoning_effort": effort,
+        "timeout_seconds": max(
+            config.AI_MIN_TIMEOUT_SECONDS,
+            min(config.AI_MAX_TIMEOUT_SECONDS, timeout_seconds),
+        ),
     }
     ai["configured"] = bool(ai["base_url"] and ai["model"] and ai["api_key"] and not ai["api_key_error"])
     return ai
@@ -602,6 +623,11 @@ def _public_settings(conn) -> dict:
             "model": ai["model"],
             "temperature": ai["temperature"],
             "max_tokens": ai["max_tokens"],
+            "max_tokens_limit": config.AI_MAX_TOKENS,
+            "reasoning_effort": ai["reasoning_effort"],
+            "timeout_seconds": ai["timeout_seconds"],
+            "timeout_min": config.AI_MIN_TIMEOUT_SECONDS,
+            "timeout_max": config.AI_MAX_TIMEOUT_SECONDS,
             "api_key_set": bool(ai["api_key"]),
             "api_key_masked": _mask_key(ai["api_key"]),
             "api_key_error": ai.get("api_key_error", ""),
@@ -772,7 +798,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
-def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
+def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None, timeout=None):
     base = (cfg.get("base_url") or "").rstrip("/")
     if not _valid_base_url(base):
         raise RuntimeError("模型地址不在允许范围")
@@ -784,8 +810,11 @@ def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
         "model": cfg.get("model"),
         "messages": messages,
         "temperature": cfg.get("temperature", 0.2) if temperature is None else temperature,
-        "max_tokens": int(max_tokens or cfg.get("max_tokens", 1600)),
+        "max_tokens": int(max_tokens or cfg.get("max_tokens", config.AI_DEFAULT_MAX_TOKENS)),
     }
+    effort = (cfg.get("reasoning_effort") or config.AI_DEFAULT_REASONING_EFFORT).strip().lower()
+    if effort in config.AI_REASONING_EFFORTS:
+        payload["reasoning_effort"] = effort
     request = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), method="POST",
         headers={
@@ -796,8 +825,9 @@ def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
     )
     try:
         opener = urllib.request.build_opener(_NoRedirect())
-        with opener.open(request, timeout=config.AI_TIMEOUT_SECONDS) as response:
-            raw = response.read(4 * 1024 * 1024)
+        timeout_seconds = int(timeout or cfg.get("timeout_seconds") or config.AI_TIMEOUT_SECONDS)
+        with opener.open(request, timeout=timeout_seconds) as response:
+            raw = response.read(config.AI_MAX_RESPONSE_BYTES)
     except urllib.error.HTTPError as exc:
         # Never echo the upstream body: it can contain request echoes, keys or
         # internal URLs.  Redirects are refused by _NoRedirect.
@@ -811,18 +841,23 @@ def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
     except Exception:
         raise RuntimeError("模型接口返回的不是 JSON")
     content = ""
+    finish_reason = ""
     try:
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
+        finish_reason = str(choice.get("finish_reason") or "")
     except Exception:
         content = ""
     if isinstance(content, list):
         content = "".join(str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in content)
     if not isinstance(content, str) or not content.strip():
+        if finish_reason == "length":
+            raise RuntimeError("模型返回了空内容：输出额度被思考过程耗尽（finish_reason=length），请提高最大输出或降低思考深度")
         raise RuntimeError("模型返回了空内容")
     return content, data
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WAFLogMirror/1.3.3"
+    server_version = "WAFLogMirror/1.3.4"
     sys_version = ""
     protocol_version = "HTTP/1.1"
     timeout = 15
@@ -1328,13 +1363,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "api_key_broken", "message": existing_key_error})
             try:
                 temperature = float(ai.get("temperature", raw.get("ai_temperature", "0.2")))
-                max_tokens = int(ai.get("max_tokens", raw.get("ai_max_tokens", "1600")))
+                max_tokens = int(ai.get("max_tokens", raw.get("ai_max_tokens", str(config.AI_DEFAULT_MAX_TOKENS))))
+                timeout_seconds = int(ai.get("timeout_seconds", raw.get("ai_timeout_seconds", str(config.AI_TIMEOUT_SECONDS))))
             except Exception:
-                return self._json(400, {"error": "invalid_ai", "message": "温度或最大输出长度不是有效数字"})
+                return self._json(400, {"error": "invalid_ai", "message": "温度、最大输出或超时时间不是有效数字"})
+            effort = str(ai.get("reasoning_effort", raw.get("ai_reasoning_effort", config.AI_DEFAULT_REASONING_EFFORT)) or "").strip().lower()
             if not 0 <= temperature <= 2:
                 return self._json(400, {"error": "invalid_ai", "message": "温度需在 0 到 2 之间"})
-            if not 64 <= max_tokens <= 8192:
-                return self._json(400, {"error": "invalid_ai", "message": "最大输出长度需在 64 到 8192 之间"})
+            if not 64 <= max_tokens <= config.AI_MAX_TOKENS:
+                return self._json(400, {"error": "invalid_ai", "message": "最大输出长度需在 64 到 %d 之间" % config.AI_MAX_TOKENS})
+            if not config.AI_MIN_TIMEOUT_SECONDS <= timeout_seconds <= config.AI_MAX_TIMEOUT_SECONDS:
+                return self._json(400, {"error": "invalid_ai", "message": "超时时间需在 %d 到 %d 秒之间" % (config.AI_MIN_TIMEOUT_SECONDS, config.AI_MAX_TIMEOUT_SECONDS)})
+            if effort not in config.AI_REASONING_EFFORTS:
+                return self._json(400, {"error": "invalid_ai", "message": "思考深度只能是 low、medium 或 high"})
             if not _valid_base_url(base_url):
                 return self._json(400, {"error": "invalid_ai", "message": "模型地址必须是 http 或 https URL"})
             if enabled and not (base_url and model and api_key):
@@ -1345,6 +1386,8 @@ class Handler(BaseHTTPRequestHandler):
             set_setting(conn, "ai_model", model)
             set_setting(conn, "ai_temperature", str(temperature))
             set_setting(conn, "ai_max_tokens", str(max_tokens))
+            set_setting(conn, "ai_reasoning_effort", effort)
+            set_setting(conn, "ai_timeout_seconds", str(timeout_seconds))
             if clear_key:
                 set_setting(conn, "ai_api_key_enc", "")
             elif provided_key:
@@ -1427,7 +1470,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(429, {"ok": False, "message": "已有 AI 请求正在执行，请稍后再试"})
         started = time.time()
         try:
-            content, data = _openai_chat(cfg, [{"role": "user", "content": "请只回复 OK"}], max_tokens=16, temperature=0)
+            content, data = _openai_chat(cfg, [{"role": "user", "content": "请只回复 OK"}], max_tokens=1024, temperature=0)
             return self._json(200, {
                 "ok": True, "message": "连接成功", "model": cfg["model"],
                 "reply": content[:80], "latency_ms": int((time.time() - started) * 1000),
@@ -1720,6 +1763,25 @@ def _migrate_ai_key(conn) -> None:
     set_setting(conn, "ai_api_key", "")
 
 
+def _migrate_ai_defaults(conn) -> None:
+    """Apply the new AI defaults once to older settings rows.
+
+    Older releases shipped max_tokens=1600/2048 and had no reasoning or
+    timeout settings.  Never touch an explicitly larger max_tokens value.
+    """
+    raw = all_settings(conn)
+    if (raw.get("ai_settings_version") or "").strip() == "2":
+        return
+    current = (raw.get("ai_max_tokens") or "").strip()
+    if current in ("", "1600", "2048"):
+        set_setting(conn, "ai_max_tokens", str(config.AI_DEFAULT_MAX_TOKENS))
+    if not (raw.get("ai_reasoning_effort") or "").strip():
+        set_setting(conn, "ai_reasoning_effort", config.AI_DEFAULT_REASONING_EFFORT)
+    if not (raw.get("ai_timeout_seconds") or "").strip():
+        set_setting(conn, "ai_timeout_seconds", str(config.AI_TIMEOUT_SECONDS))
+    set_setting(conn, "ai_settings_version", "2")
+
+
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1755,6 +1817,7 @@ def main():
         init_db(conn)
         ensure_settings(conn, SETTINGS_DEFAULTS)
         _migrate_ai_key(conn)
+        _migrate_ai_defaults(conn)
         source.seed_settings(conn)
         # A SIGKILLed sync leaves a running row; clear it before serving status.
         conn.execute(

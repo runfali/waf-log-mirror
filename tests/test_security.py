@@ -184,6 +184,83 @@ class HttpPolicyTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_ai_config_limits_and_defaults(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        try:
+            store.init_db(conn)
+            store.set_setting(conn, "ai_max_tokens", "999999")
+            store.set_setting(conn, "ai_timeout_seconds", "1")
+            store.set_setting(conn, "ai_reasoning_effort", "bogus")
+            cfg = app._ai_config(conn)
+            self.assertEqual(cfg["max_tokens"], config.AI_MAX_TOKENS)
+            self.assertEqual(cfg["timeout_seconds"], config.AI_MIN_TIMEOUT_SECONDS)
+            self.assertEqual(cfg["reasoning_effort"], config.AI_DEFAULT_REASONING_EFFORT)
+            store.set_setting(conn, "ai_max_tokens", "100")
+            store.set_setting(conn, "ai_timeout_seconds", "999999")
+            store.set_setting(conn, "ai_reasoning_effort", "high")
+            cfg = app._ai_config(conn)
+            self.assertEqual(cfg["max_tokens"], 100)
+            self.assertEqual(cfg["timeout_seconds"], config.AI_MAX_TIMEOUT_SECONDS)
+            self.assertEqual(cfg["reasoning_effort"], "high")
+        finally:
+            conn.close()
+
+    def test_ai_defaults_migration_is_one_time(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        try:
+            store.init_db(conn)
+            store.ensure_settings(conn, app.SETTINGS_DEFAULTS)
+            store.set_setting(conn, "ai_max_tokens", "2048")
+            app._migrate_ai_defaults(conn)
+            self.assertEqual(store.get_setting(conn, "ai_max_tokens"),
+                             str(config.AI_DEFAULT_MAX_TOKENS))
+            store.set_setting(conn, "ai_max_tokens", "2048")
+            app._migrate_ai_defaults(conn)
+            self.assertEqual(store.get_setting(conn, "ai_max_tokens"), "2048")
+        finally:
+            conn.close()
+
+    def test_openai_chat_sends_reasoning_and_max_tokens(self):
+        class CaptureHandler(BaseHTTPRequestHandler):
+            payload = None
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                CaptureHandler.payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                body = json.dumps({
+                    "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), CaptureHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        old = config.AI_ALLOW_PRIVATE_NETWORKS
+        config.AI_ALLOW_PRIVATE_NETWORKS = True
+        try:
+            cfg = {
+                "base_url": "http://127.0.0.1:%d/v1" % server.server_address[1],
+                "model": "m", "api_key": "k", "temperature": 0,
+                "max_tokens": 16384, "reasoning_effort": "high", "timeout_seconds": 120,
+            }
+            content, _ = app._openai_chat(cfg, [{"role": "user", "content": "hi"}])
+            self.assertEqual(content, "OK")
+            self.assertEqual(CaptureHandler.payload["max_tokens"], 16384)
+            self.assertEqual(CaptureHandler.payload["reasoning_effort"], "high")
+        finally:
+            config.AI_ALLOW_PRIVATE_NETWORKS = old
+            server.shutdown()
+            server.server_close()
+
     def test_ai_credentials_require_new_key_for_new_base_url(self):
         conn = app.connect()
         try:

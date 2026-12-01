@@ -938,7 +938,15 @@ async function renderSettings() {
               ${ai.api_key_set ? '<div class="field"><label class="checkline"><input id="ai-key-clear" type="checkbox"> 清除已保存的 API Key</label><span class="field-help">清除后 AI 研判会因缺少 Key 而停止</span></div>' : ''}
               <div class="form-row">
                 <div class="field"><label for="ai-temperature">温度</label><input id="ai-temperature" type="number" min="0" max="2" step="0.1" value="${esc(String(ai.temperature))}"><span class="field-help">0–2，研判建议 0.2</span></div>
-                <div class="field"><label for="ai-max-tokens">最大输出</label><input id="ai-max-tokens" type="number" min="64" max="8192" step="64" value="${esc(String(ai.max_tokens))}"><span class="field-help">tokens，建议 1200–2000</span></div>
+                <div class="field"><label for="ai-max-tokens">最大输出</label><input id="ai-max-tokens" type="number" min="64" max="${esc(String(ai.max_tokens_limit || 262144))}" step="1" value="${esc(String(ai.max_tokens))}"><span class="field-help">tokens，默认 16384，上限 262144</span></div>
+              </div>
+              <div class="form-row">
+                <div class="field"><label for="ai-reasoning-effort">思考深度</label><select id="ai-reasoning-effort">
+                  <option value="low" ${ai.reasoning_effort === 'low' ? 'selected' : ''}>low（默认，最快）</option>
+                  <option value="medium" ${ai.reasoning_effort === 'medium' ? 'selected' : ''}>medium</option>
+                  <option value="high" ${ai.reasoning_effort === 'high' ? 'selected' : ''}>high（最慢）</option>
+                </select><span class="field-help">reasoning_effort；越高越慢，费用越高</span></div>
+                <div class="field"><label for="ai-timeout">超时时间</label><input id="ai-timeout" type="number" min="${esc(String(ai.timeout_min || 5))}" max="${esc(String(ai.timeout_max || 1800))}" step="1" value="${esc(String(ai.timeout_seconds || 120))}"><span class="field-help">秒，默认 120；范围 5–1800</span></div>
               </div>
               <div class="settings-actions"><button class="btn primary" id="ai-save" type="submit">保存配置</button><button class="btn" id="ai-test-btn" type="button">测试连接</button><span class="inline-result" id="ai-test-result"></span></div>
             </form>
@@ -997,11 +1005,16 @@ function bindSettings(s) {
           clear_api_key: !!$('#ai-key-clear')?.checked,
           temperature: Number($('#ai-temperature').value),
           max_tokens: Number($('#ai-max-tokens').value),
+          reasoning_effort: $('#ai-reasoning-effort').value,
+          timeout_seconds: Number($('#ai-timeout').value),
         },
       });
       state.settings = res.settings;
       $('#ai-key').value = '';
       $('#ai-key').placeholder = res.settings.ai.api_key_set ? '已保存 ' + res.settings.ai.api_key_masked + ' · 留空不修改' : '输入模型服务的 API Key';
+      $('#ai-max-tokens').value = res.settings.ai.max_tokens;
+      $('#ai-reasoning-effort').value = res.settings.ai.reasoning_effort;
+      $('#ai-timeout').value = res.settings.ai.timeout_seconds;
       toast('AI 配置已保存');
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; }

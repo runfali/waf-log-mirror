@@ -20,8 +20,15 @@ def _load_env_file() -> None:
 
 _load_env_file()
 
-APP_VERSION = "1.3.3"
-AI_TIMEOUT_SECONDS = int(os.environ.get("AI_TIMEOUT_SECONDS", "90"))
+APP_VERSION = "1.3.4"
+AI_TIMEOUT_SECONDS = int(os.environ.get("AI_TIMEOUT_SECONDS", "120"))
+AI_DEFAULT_MAX_TOKENS = 16384
+AI_MAX_TOKENS = 262144
+AI_DEFAULT_REASONING_EFFORT = "low"
+AI_REASONING_EFFORTS = ("low", "medium", "high")
+AI_MIN_TIMEOUT_SECONDS = 5
+AI_MAX_TIMEOUT_SECONDS = 1800
+AI_MAX_RESPONSE_BYTES = int(os.environ.get("AI_MAX_RESPONSE_BYTES", "16777216"))
 # 部署在 HTTPS 反向代理之后时设为 1，会话 Cookie 才会带 Secure。
 COOKIE_SECURE = (os.environ.get("COOKIE_SECURE", "0").strip().lower() in ("1", "true", "yes", "on"))
 # 可选：只允许访问这些模型主机（逗号分隔，支持精确主机名或 .suffix 后缀）。

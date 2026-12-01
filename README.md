@@ -8,7 +8,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 
 它不修改雷池数据库、不创建索引或角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
 
-**版本** v1.3.3 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
+**版本** v1.3.4 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
 
 > **非官方项目。** WAF Log Mirror 与北京长亭科技有限公司及其 SafeLine / 雷池团队没有隶属、合作、赞助、认证或背书关系。“SafeLine”“雷池”是其各自权利人的商标，本项目仅在说明兼容对象时使用。详见 [NOTICE.md](NOTICE.md) 与 [开源与法律声明](#开源与法律声明)。
 
@@ -151,6 +151,7 @@ bash deploy/install.sh
 | `SESSION_HOURS` | 12 | 登录会话有效期 |
 | `AI_ALLOWED_HOSTS` | 空 | 可选，逗号分隔的模型主机白名单；支持 `.example.com` 后缀 |
 | `AI_ALLOW_PRIVATE_NETWORKS` | 0 | 允许模型地址指向回环/私网；默认拒绝，避免 SSRF 与 Key 外送 |
+| `AI_TIMEOUT_SECONDS` | 120 | AI 请求超时默认值；设置页可覆盖（5–1800 秒） |
 | `EVENT_RETENTION_DAYS` | 90 | 本地事件保留天数；0 表示不自动清理 |
 | `SSH_HOST_KEY_CHECKING` | yes | SSH 主机密钥策略；首次接入请先预置 `known_hosts` |
 
@@ -192,6 +193,8 @@ bash deploy/install.sh
 设置页可配置任意 OpenAI 兼容接口：
 
 - Base URL（例如 `https://api.example.com/v1`）、模型名、API Key。Key 加密保存在本地 SQLite，旧版明文行会在启动时自动迁移。
+- 最大输出默认 16384（上限 262144），思考深度默认 `low`（可选 `low`/`medium`/`high`），超时默认 120 秒（5–1800）。三项均可在设置页调整；最大输出与思考深度会同时影响耗时和费用。
+- 如果返回空内容且 `finish_reason=length`，通常是思考过程耗尽了输出额度：优先降低思考深度或提高最大输出，而不是只调大超时。
 - 更换 Base URL 时必须重新输入 API Key；测试连接不会把已保存的 Key 发往请求体里的新地址。
 - 默认拒绝回环、私网、链路本地和云元数据地址，避免 SSRF；确需使用本地模型时设置 `AI_ALLOW_PRIVATE_NETWORKS=1`，或用 `AI_ALLOWED_HOSTS` 精确放行。模型请求不跟随重定向，错误信息不回报上游响应体。
 - 工作台只发送聚合统计（时间范围、事件数、类型/站点/来源 Top、趋势等），**不发送**请求体、请求头、响应体、payload。
