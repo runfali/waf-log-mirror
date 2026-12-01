@@ -950,9 +950,10 @@ async function renderSettings() {
                 </select><span class="field-help">reasoning_effort；越高越慢，费用越高</span></div>
                 <div class="field"><label for="ai-timeout">超时时间</label><input id="ai-timeout" type="number" min="${esc(String(ai.timeout_min || 5))}" max="${esc(String(ai.timeout_max || 1800))}" step="1" value="${esc(String(ai.timeout_seconds || 120))}"><span class="field-help">秒，默认 120；范围 5–1800</span></div>
               </div>
+              <label class="switch-row"><span class="switch"><input id="ai-raw-samples" type="checkbox" ${ai.send_raw_samples ? 'checked' : ''}><i></i></span><span><b>发送原始请求样本（脱敏）</b><small>默认关闭。开启后最多 6 条高风险事件的 payload / 请求体 / 响应体片段会发送到外部模型，先脱敏再截断；只作线索，不作为证据。</small></span></label>
               <div class="settings-actions"><button class="btn primary" id="ai-save" type="submit">保存配置</button><button class="btn" id="ai-test-btn" type="button">测试连接</button><span class="inline-result" id="ai-test-result"></span></div>
             </form>
-            <div class="note-box">AI 研判只发送聚合统计（事件数、类型、站点、来源 IP、规则与趋势），不发送请求体、请求头或 payload。模型输出为辅助结论，需人工复核。</div>
+            <div class="note-box" id="ai-raw-note">${ai.send_raw_samples ? '已开启原始样本：最多 6 条脱敏片段会发送到外部模型，可能包含个人信息；仅在可信模型/合规环境使用。' : 'AI 研判只发送聚合统计（事件数、类型、站点、来源 IP、规则与趋势），不发送请求体、请求头或 payload。'}模型输出为辅助结论，需人工复核。</div>
           </div>
         </section>
       </div>
@@ -963,6 +964,17 @@ async function renderSettings() {
 }
 function bindSettings(s) {
   let selectedTheme = s.theme;
+  const rawToggle = $('#ai-raw-samples');
+  if (rawToggle) {
+    const refreshRawNote = () => {
+      const note = $('#ai-raw-note');
+      if (!note) return;
+      note.textContent = rawToggle.checked
+        ? '已开启原始样本：最多 6 条脱敏片段会发送到外部模型，可能包含个人信息；仅在可信模型/合规环境使用。模型输出为辅助结论，需人工复核。'
+        : 'AI 研判只发送聚合统计（事件数、类型、站点、来源 IP、规则与趋势），不发送请求体、请求头或 payload。模型输出为辅助结论，需人工复核。';
+    };
+    rawToggle.addEventListener('change', refreshRawNote);
+  }
   const cards = $$('#theme-cards [data-theme-choice]');
   cards.forEach(card => card.addEventListener('click', () => {
     selectedTheme = card.dataset.themeChoice;
@@ -1009,6 +1021,7 @@ function bindSettings(s) {
           max_tokens: Number($('#ai-max-tokens').value),
           reasoning_effort: $('#ai-reasoning-effort').value,
           timeout_seconds: Number($('#ai-timeout').value),
+          send_raw_samples: $('#ai-raw-samples').checked,
         },
       });
       state.settings = res.settings;
@@ -1017,6 +1030,7 @@ function bindSettings(s) {
       $('#ai-max-tokens').value = res.settings.ai.max_tokens;
       $('#ai-reasoning-effort').value = res.settings.ai.reasoning_effort;
       $('#ai-timeout').value = res.settings.ai.timeout_seconds;
+      $('#ai-raw-samples').checked = !!res.settings.ai.send_raw_samples;
       toast('AI 配置已保存');
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; }
@@ -1079,7 +1093,7 @@ function aiCoverageHTML(meta) {
   meta = meta || {};
   const detail = meta.coverage_detail || {};
   const cov = meta.coverage || {};
-  const order = [['attack_type', '类型'], ['host', '站点'], ['src_ip', '来源'], ['rule', '规则'], ['url', 'URL']];
+  const order = [['attack_type', '类型'], ['host', '站点'], ['src_ip', '来源'], ['rule', '规则'], ['url', 'URL'], ['url_template', 'URL模板']];
   const items = order.map(([key, label]) => {
     const d = detail[key] || {};
     const pct = d.coverage != null ? d.coverage : cov[key];
@@ -1106,6 +1120,18 @@ function aiFreshnessHTML(meta) {
   }
   const stale = !!(f.stale || (age != null && age > 1800));
   return `<div class="ai-freshness${stale ? ' warn' : ''}">数据截至：${esc(ts ? fmtFull(ts) : '—')}${ageText ? ' · ' + esc(ageText) : ''}${stale ? ' · 已超过 30 分钟' : ''}</div>`;
+}
+function aiBoundaryHTML(meta) {
+  meta = meta || {};
+  const baseline = meta.baseline || {};
+  const novelty = meta.novelty || {};
+  const bits = [];
+  if (baseline.available) bits.push('环比可用');
+  else if (baseline.reason) bits.push('环比不可用：' + baseline.reason);
+  if (novelty.available) bits.push('新增实体可用');
+  else if (novelty.reason) bits.push('新增实体不可用：' + novelty.reason);
+  if (!bits.length) return '';
+  return `<div class="ai-freshness">数据边界：${esc(bits.join(' · '))}</div>`;
 }
 function reportBodyHTML(report, meta, base, innerOnly = false) {
   report = report || {};
@@ -1135,6 +1161,7 @@ function reportBodyHTML(report, meta, base, innerOnly = false) {
   const raw = report.raw_text ? `<details class="raw ai-raw"><summary>查看模型原文（非结构化）</summary><pre class="code">${esc(report.raw_text)}</pre></details>` : '';
   const body = `${aiMetaHTML(meta, base)}
     ${aiFreshnessHTML(meta)}
+    ${aiBoundaryHTML(meta)}
     ${aiCoverageHTML(meta)}
     <div class="ai-summary"><div class="section-kicker">摘要</div><p>${esc(report.summary || '模型未给出摘要。')}</p>${summaryChips ? `<div class="summary-evidence">摘要证据 ${summaryChips}</div>` : ''}</div>
     <section class="ai-block"><div class="ai-block-head"><h3>发现</h3><span>${fmtNum((report.findings || []).length)} 条</span></div>${findings || '<div class="ai-none">模型未返回结构化发现。</div>'}</section>
@@ -1262,13 +1289,16 @@ async function renderAI() {
   paintSync((state.meta && state.meta.sync) || state.sync);
   const ranges = [['24h', '24 小时'], ['7d', '7 天'], ['30d', '30 天'], ['all', '全部']];
   const rangeButtons = ranges.map(x => `<button type="button" data-ai-range="${x[0]}" class="${state.aiRange === x[0] ? 'active' : ''}">${x[1]}</button>`).join('');
+  const rawFoot = ai.send_raw_samples
+    ? '已开启原始样本：最多 6 条脱敏片段会发送到外部模型'
+    : '只发送聚合统计，不发送请求体、请求头或 payload';
   $('#view').innerHTML = `<div class="fade ai-page">
     <div class="ai-head"><div><div class="section-kicker">Assisted analysis</div><h2>辅助研判</h2><p>把当前范围的聚合统计交给已配置模型，生成风险摘要、发现与处置建议。每次生成都会保存到历史卡片。</p></div><div class="ai-head-side"><span class="status-pill ${configured ? 'ok' : 'warn'}">${configured ? '模型已就绪' : '模型未就绪'}</span>${configured ? `<span class="ai-model-name">${esc(ai.model)}</span>` : `<a class="panel-link" href="/settings">去设置</a>`}</div></div>
     ${configured ? '' : `<div class="panel ai-gate"><div class="ai-gate-icon">${icon('settings')}</div><div><strong>还没有可用的模型配置</strong><p>在设置中填写 OpenAI 兼容的模型地址、模型名和 API Key，并启用 AI 研判。未启用前不会发送任何数据。</p></div><a class="btn primary" href="/settings">配置模型</a></div>`}
     <section class="panel ai-controls">
       <div class="ai-control-row"><div class="ai-range" id="ai-range" role="group" aria-label="研判时间范围">${rangeButtons}</div><button class="btn primary" id="ai-generate" type="button" ${configured && !busy ? '' : 'disabled'}>${busy ? '<span class="spinner tiny"></span>生成中…' : icon('ai') + '生成研判'}</button></div>
       <div class="field"><label for="ai-focus">关注点（可选）</label><input id="ai-focus" maxlength="500" placeholder="例如：优先看高危来源、重复命中的站点，以及规则是否需要调整"></div>
-      <div class="ai-control-foot"><span>只发送聚合统计，不发送请求体、请求头或 payload</span><span id="ai-status">${busy ? '正在生成…' : reports.length ? '最近生成 ' + fmtFull(reports[0].created_at) : '尚未生成'}</span></div>
+      <div class="ai-control-foot"><span>${rawFoot}</span><span id="ai-status">${busy ? '正在生成…' : reports.length ? '最近生成 ' + fmtFull(reports[0].created_at) : '尚未生成'}</span></div>
     </section>
     <div id="ai-running">${running ? aiRunningHTML(status) : ''}</div>
     <div id="ai-history">${aiHistoryHTML(reports)}</div>
