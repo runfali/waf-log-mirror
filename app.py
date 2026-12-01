@@ -56,6 +56,12 @@ LAST_SYNC_TRIGGER = 0.0
 AI_LOCK = threading.Lock()
 AI_LAST = 0.0
 AI_LAST_USER = ""
+AI_STATE_LOCK = threading.Lock()
+AI_STATE = {
+    "running": False, "started_at": 0, "finished_at": 0,
+    "range_key": "", "range_label": "", "focus": "", "model": "",
+    "events": 0, "report_id": None, "error": "",
+}
 SOURCE_LOCK = threading.Lock()
 THEMES = ("light", "dark", "system")
 SETTINGS_DEFAULTS = {
@@ -652,6 +658,20 @@ def _range_label(key: str, lo, hi) -> str:
         return fmt(lo) + " 至 " + fmt(hi - 86400 if hi else None)
     return "全部数据"
 
+def _ai_state_set(**updates):
+    with AI_STATE_LOCK:
+        AI_STATE.update(updates)
+
+def _ai_state_snapshot() -> dict:
+    with AI_STATE_LOCK:
+        state = dict(AI_STATE)
+    started = int(state.get("started_at") or 0)
+    if state.get("running") and started:
+        state["elapsed_ms"] = max(0, int((time.time() - started) * 1000))
+    else:
+        state["elapsed_ms"] = 0
+    return state
+
 def _ai_context(conn, qs) -> dict:
     where, args, range_key, lo, hi = _filters(qs)
     row = conn.execute(
@@ -793,6 +813,45 @@ def _public_report(row) -> dict:
         "range_key": row["range_key"], "range_label": row["range_label"],
         "model": row["model"], "report": report, "meta": meta,
     }
+
+def _ai_report_cards(conn, limit: int = 40) -> list:
+    rows = conn.execute(
+        "SELECT id, created_at, range_key, range_label, model, report_json, meta_json "
+        "FROM ai_reports ORDER BY created_at DESC, id DESC LIMIT ?",
+        (max(1, min(int(limit), 40)),),
+    ).fetchall()
+    cards = []
+    for row in rows:
+        try:
+            report = json.loads(row["report_json"])
+        except Exception:
+            report = {}
+        try:
+            meta = json.loads(row["meta_json"] or "{}")
+        except Exception:
+            meta = {}
+        if not isinstance(report, dict):
+            report = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        findings = report.get("findings")
+        recommendations = report.get("recommendations")
+        caveats = report.get("caveats")
+        cards.append({
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "range_key": row["range_key"],
+            "range_label": row["range_label"],
+            "model": row["model"],
+            "summary": _ai_text(report.get("summary"), 800),
+            "findings": len(findings) if isinstance(findings, list) else 0,
+            "recommendations": len(recommendations) if isinstance(recommendations, list) else 0,
+            "caveats": len(caveats) if isinstance(caveats, list) else 0,
+            "focus": _ai_text(meta.get("focus"), 200),
+            "events": meta.get("events"),
+            "latency_ms": meta.get("latency_ms"),
+        })
+    return cards
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -1008,6 +1067,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, {"settings": _public_settings(conn)})
                 if path == "/api/diagnostics":
                     return self._json(200, _diagnostics(conn))
+                if path == "/api/ai/status":
+                    return self._ai_status(conn)
+                if path == "/api/ai/reports":
+                    return self._ai_reports(conn)
+                if path.startswith("/api/ai/report/"):
+                    return self._ai_report(conn, path[len("/api/ai/report/"):])
                 if path == "/api/ai/latest":
                     return self._ai_latest(conn)
                 if path == "/api/sync/status":
@@ -1513,6 +1578,9 @@ class Handler(BaseHTTPRequestHandler):
         if not AI_LOCK.acquire(blocking=False):
             return self._json(429, {"error": "ai_busy", "message": "已有 AI 请求正在执行，请稍后再试"})
         started = now
+        _ai_state_set(running=True, started_at=int(started), finished_at=0,
+                      range_key=range_key, range_label="", focus=focus[:200],
+                      model=cfg["model"], events=0, report_id=None, error="")
         try:
             conn = connect()
             try:
@@ -1520,7 +1588,10 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
             if not context["kpi"]["events"]:
+                _ai_state_set(error="当前时间范围没有可分析的事件")
                 return self._json(400, {"error": "no_data", "message": "当前时间范围没有可分析的事件"})
+            _ai_state_set(range_label=context["range"]["label"],
+                          events=context["kpi"]["events"])
             AI_LAST = started
             AI_LAST_USER = user
             content, data = _openai_chat(cfg, _ai_messages(context, focus))
@@ -1543,6 +1614,7 @@ class Handler(BaseHTTPRequestHandler):
                      json.dumps(report, ensure_ascii=False), json.dumps(meta, ensure_ascii=False)),
                 )
                 report_id = cur.lastrowid
+                _ai_state_set(report_id=report_id)
                 prune_ai_reports(conn, 40)
                 conn.commit()
             finally:
@@ -1554,13 +1626,37 @@ class Handler(BaseHTTPRequestHandler):
             })
         except Exception as exc:
             LOG.exception("ai analyze failed")
+            _ai_state_set(error=str(exc)[:300])
             return self._json(502, {"error": "ai_failed", "message": str(exc)[:400]})
         finally:
+            _ai_state_set(running=False, finished_at=int(time.time()))
             AI_LOCK.release()
 
     def _ai_latest(self, conn):
         row = conn.execute("SELECT * FROM ai_reports ORDER BY id DESC LIMIT 1").fetchone()
         return self._json(200, {"report": _public_report(row) if row else None})
+
+    def _ai_status(self, conn):
+        state = _ai_state_snapshot()
+        row = conn.execute("SELECT id, created_at FROM ai_reports ORDER BY id DESC LIMIT 1").fetchone()
+        state["last_report_id"] = row["id"] if row else None
+        state["last_created_at"] = row["created_at"] if row else None
+        state["total_reports"] = conn.execute("SELECT COUNT(*) FROM ai_reports").fetchone()[0]
+        return self._json(200, {"status": state})
+
+    def _ai_reports(self, conn):
+        cards = _ai_report_cards(conn, 40)
+        return self._json(200, {"reports": cards, "total": len(cards)})
+
+    def _ai_report(self, conn, report_id):
+        try:
+            rid = int(report_id)
+        except (TypeError, ValueError):
+            return self._json(404, {"error": "not_found"})
+        row = conn.execute("SELECT * FROM ai_reports WHERE id=?", (rid,)).fetchone()
+        if not row:
+            return self._json(404, {"error": "not_found"})
+        return self._json(200, {"report": _public_report(row)})
 
     def _overview(self, conn, qs):
         where, args, range_key, lo, hi = _filters(qs)

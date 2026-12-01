@@ -677,6 +677,47 @@ html[data-theme="dark"] .diag-table th{background:var(--card)}
 .ai-empty strong{font-size:12.5px;color:var(--ink-2)}
 .ai-empty p{margin:5px 0 0;font-size:10.5px;color:var(--muted);max-width:380px;line-height:1.6}
 .ai-raw{margin-top:16px}
+.ai-caveat-intro{margin:4px 0 0;font-size:10px;color:var(--faint);line-height:1.5}
+.ai-running{padding:14px 17px;margin:0 0 16px;border:1px solid rgba(13,155,134,.28);background:linear-gradient(90deg,rgba(13,155,134,.08),rgba(50,120,212,.04))}
+.ai-running-head{display:flex;align-items:center;gap:12px}
+.ai-running-head .spinner{flex:0 0 20px;width:20px;height:20px;border-width:2px}
+.ai-running-head strong{display:block;font-size:12px;color:var(--ink-2)}
+.ai-running-head p{margin:3px 0 0;font-size:10.5px;color:var(--muted)}
+.ai-running-elapsed{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--teal-deep);white-space:nowrap}
+.ai-running-focus{margin-top:10px;padding:7px 10px;border-radius:6px;background:rgba(255,255,255,.6);font-size:10.5px;color:var(--ink-2);line-height:1.55}
+.ai-running-hint{margin:8px 0 0;font-size:9.5px;color:var(--faint);line-height:1.5}
+.ai-history{margin-top:20px}
+.ai-history-head{display:flex;align-items:flex-end;gap:16px;margin-bottom:10px}
+.ai-history-head h2{margin:0;font-size:17px;letter-spacing:-.02em}
+.ai-history-head p{margin:3px 0 0;font-size:10.5px;color:var(--muted);line-height:1.5}
+.ai-history-head > span{margin-left:auto;font-size:9.5px;color:var(--faint);white-space:nowrap}
+.ai-history-group{margin-top:12px}
+.ai-history-day{display:flex;align-items:center;gap:8px;padding:0 2px 6px;font-size:10px;color:var(--faint);font-family:var(--mono)}
+.ai-history-day em{font-style:normal;font-size:9px;color:var(--faint);opacity:.75}
+.ai-history-card{margin:0 0 7px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--card);overflow:hidden;transition:border-color .16s,box-shadow .16s}
+.ai-history-card:hover{border-color:#c7dce4}
+.ai-history-card[open]{border-color:#b7d9d4;box-shadow:var(--shadow)}
+.ai-history-summary{display:grid;grid-template-columns:132px minmax(0,1fr) 16px;align-items:center;gap:12px;padding:11px 13px;cursor:pointer;list-style:none}
+.ai-history-summary::-webkit-details-marker{display:none}
+.ai-history-time{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ai-history-time strong{font-family:var(--mono);font-size:9.5px;font-weight:600;color:var(--ink-2);white-space:nowrap}
+.ai-history-time em{font-style:normal;font-size:9px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ai-history-main{min-width:0;display:flex;flex-direction:column;gap:5px}
+.ai-history-snippet{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:10.5px;line-height:1.55;color:var(--ink-2)}
+.ai-history-tags{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.ai-history-tags span{padding:2px 6px;border-radius:4px;background:var(--teal-soft);color:var(--teal-deep);font-size:8.5px;line-height:1.4}
+.ai-history-tags .ai-history-focus{background:var(--line-soft);color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ai-history-chevron{width:7px;height:7px;border-right:1.5px solid var(--faint);border-bottom:1.5px solid var(--faint);transform:rotate(45deg);transition:transform .16s;justify-self:end}
+.ai-history-card[open] .ai-history-chevron{transform:rotate(-135deg)}
+.ai-history-body{padding:0 13px 13px;border-top:1px solid var(--line-soft)}
+.ai-history-body .ai-meta-grid{margin-top:12px}
+.ai-history-loading{padding:13px 0;font-size:10px;color:var(--muted)}
+html[data-theme="dark"] .ai-running{border-color:#1d5a52;background:linear-gradient(90deg,rgba(39,181,157,.12),rgba(50,120,212,.06))}
+html[data-theme="dark"] .ai-running-focus{background:#0b222c}
+html[data-theme="dark"] .ai-history-card:hover{border-color:#2a4a56}
+html[data-theme="dark"] .ai-history-card[open]{border-color:#2c6e68}
+html[data-theme="dark"] .ai-history-tags span{background:#123128;color:#7fd8b8}
+html[data-theme="dark"] .ai-history-tags .ai-history-focus{background:#182b33;color:#9cb4be}
 .spinner.tiny{width:13px;height:13px;border-width:1.5px;display:inline-block;vertical-align:-2px;margin-right:5px}
 
 /* ---------- dark theme ---------- */

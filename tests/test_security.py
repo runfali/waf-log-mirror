@@ -277,6 +277,61 @@ class HttpPolicyTest(unittest.TestCase):
         self.assertEqual(cfg["api_key"], "saved-key")
 
 
+class AiHistoryTest(unittest.TestCase):
+    def _conn(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        store.init_db(conn)
+        return conn
+
+    def test_report_cards_carry_time_focus_and_counts(self):
+        conn = self._conn()
+        try:
+            report = {
+                "summary": "测试摘要",
+                "findings": [{"title": "发现一"}, {"title": "发现二"}],
+                "recommendations": [{"priority": "P1", "action": "处置"}],
+                "caveats": ["边界一", "边界二"],
+            }
+            meta = {"focus": "关注高危来源", "events": 123, "latency_ms": 456}
+            conn.execute(
+                "INSERT INTO ai_reports(created_at,range_key,range_label,model,report_json,meta_json) "
+                "VALUES(?,?,?,?,?,?)",
+                (1700000000, "7d", "最近 7 天", "test-model",
+                 json.dumps(report, ensure_ascii=False), json.dumps(meta, ensure_ascii=False)),
+            )
+            conn.commit()
+            cards = app._ai_report_cards(conn)
+            self.assertEqual(len(cards), 1)
+            card = cards[0]
+            self.assertEqual(card["created_at"], 1700000000)
+            self.assertEqual(card["range_label"], "最近 7 天")
+            self.assertEqual(card["summary"], "测试摘要")
+            self.assertEqual(card["findings"], 2)
+            self.assertEqual(card["recommendations"], 1)
+            self.assertEqual(card["caveats"], 2)
+            self.assertEqual(card["focus"], "关注高危来源")
+            self.assertEqual(card["events"], 123)
+            self.assertEqual(card["latency_ms"], 456)
+        finally:
+            conn.close()
+
+    def test_state_snapshot_reports_running_and_elapsed(self):
+        old = dict(app.AI_STATE)
+        try:
+            app._ai_state_set(running=True, started_at=int(time.time()) - 3,
+                              finished_at=0, range_key="24h", range_label="最近 24 小时",
+                              focus="测试", model="test-model", events=9,
+                              report_id=None, error="")
+            snap = app._ai_state_snapshot()
+            self.assertTrue(snap["running"])
+            self.assertGreaterEqual(snap["elapsed_ms"], 2000)
+            self.assertEqual(snap["range_key"], "24h")
+            app._ai_state_set(running=False, finished_at=int(time.time()))
+            self.assertFalse(app._ai_state_snapshot()["running"])
+        finally:
+            app._ai_state_set(**old)
+
 class CsvAndSessionTest(unittest.TestCase):
     def test_csv_formula_prefix_is_escaped(self):
         line = app.Handler._csv_line(["=1+1", "+1", "-2", "@x", "normal"])
