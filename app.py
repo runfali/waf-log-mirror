@@ -92,6 +92,11 @@ SECURITY_HEADERS = {
     ),
 }
 
+# Browsers ignore this over plain HTTP; only emit it once the operator has
+# declared TLS termination via COOKIE_SECURE=1.
+if config.COOKIE_SECURE:
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=31536000"
+
 def _json_bytes(obj) -> bytes:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 

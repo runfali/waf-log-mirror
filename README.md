@@ -93,7 +93,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 - **无修改雷池的写 API**；设置、密码、AI 报告只写本机 SQLite。
 - **凭据**：`SECRET_KEY` 只存在 `/etc/waf-log-mirror.env`（0600/0640）；SSH 密码、粘贴的私钥内容和 AI API Key 都用 `SECRET_KEY` 派生密钥做认证加密后入库，页面只回显“已保存”。工作台不保存数据库密码。
 - **登录与会话**：PBKDF2-SHA256（260,000 次）+ 随机会话 Cookie；会话内含独立 CSRF token，所有写接口要求 `X-CSRF-Token` 与 `application/json`；登录失败限流；改密或退出后旧会话立即失效。
-- **网络**：默认只监听 `0.0.0.0:18081`，但仅允许 `ALLOW_CIDRS` 内的来源；公网访问请放在反向代理/内网网关之后，并终止 TLS。TLS 由反向代理终止时设置 `COOKIE_SECURE=1`，会话 Cookie 才会带 `Secure`。
+- **网络**：默认只监听 `0.0.0.0:18081`，但仅允许 `ALLOW_CIDRS` 内的来源；公网访问请放在反向代理/内网网关之后，并终止 TLS。TLS 由反向代理终止时设置 `COOKIE_SECURE=1`，会话 Cookie 才会带 `Secure`，并返回 HSTS（`max-age=31536000`）。
 - **敏感数据**：CSV 含 `payload` / `req_body` / `req_header` / `rsp_body` 等字段，按敏感数据管理；请求体 16 KB、响应体 16 KB、请求/响应头 4 KB、payload 8 KB、URL path 8 KB、query/location 4/2 KB 截断。导出时会对以 `= + - @` 开头的单元格做公式转义，避免在 Excel 中执行。
 - **凭据文件**：粘贴私钥会物化为数据目录下 `ssh-keys/<sha256>.key`（目录 0700、文件 0600）；保存新凭据后会清理不再引用的旧 key 文件，备份本地镜像时不要把 `ssh-keys/` 或 `ssh-askpass.sh` 一并打包。
 
