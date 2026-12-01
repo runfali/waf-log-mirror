@@ -193,9 +193,10 @@ def main():
             for mode, msgs in (("legacy", legacy_msgs), ("grounded", grounded_msgs)):
                 started = time.perf_counter()
                 try:
-                    content = app._openai_chat(cfg, msgs, max_tokens=cfg.get("max_tokens"),
-                                               temperature=cfg.get("temperature"),
-                                               timeout=cfg.get("timeout_seconds"))
+                    content, _data = app._openai_chat(
+                        cfg, msgs, max_tokens=cfg.get("max_tokens"),
+                        temperature=cfg.get("temperature"),
+                        timeout=cfg.get("timeout_seconds"))
                     latency = (time.perf_counter() - started) * 1000.0
                     raw_obj = app._extract_json_object(content)
                     normalized = app._normalize_report(
