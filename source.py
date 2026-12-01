@@ -122,7 +122,7 @@ def default_source() -> dict:
         mode = "ssh_docker" if host else ""
     return {
         "mode": mode,
-        "label": _env("SOURCE_LABEL") or ("SafeLine @ " + host if host else ""),
+        "label": _env("SOURCE_LABEL") or ("WAF 数据源 @ " + host if host else ""),
         "ssh_host": host,
         "ssh_port": _int(_env("SSH_PORT", "22"), 22),
         "ssh_user": _env("SSH_USER") or user,
@@ -227,9 +227,9 @@ def label(source: dict) -> str:
     mode = source.get("mode", "")
     if mode in ("ssh_docker", "ssh_psql"):
         host = source.get("ssh_host", "")
-        return "SafeLine @ %s" % host if host else "未配置数据源"
+        return "WAF 数据源 @ %s" % host if host else "未配置数据源"
     if mode == "local_psql":
-        return "本机 SafeLine PostgreSQL"
+        return "本机 PostgreSQL"
     return "未配置数据源"
 
 
@@ -551,7 +551,7 @@ def inspect(source: dict) -> dict:
     missing_required = sorted(REQUIRED_BASIC - set(basic))
     missing_optional = sorted((OPTIONAL_BASIC - set(basic)) | (OPTIONAL_DETAIL - set(detail)))
     if missing_required:
-        raise SourceError("必需字段缺失：%s（这不像雷池检测日志表）" % ", ".join(missing_required))
+        raise SourceError("必需字段缺失：%s（这不像 WAF 检测日志表）" % ", ".join(missing_required))
     if "created_at" not in basic and "timestamp" not in basic:
         raise SourceError("缺少 created_at 与 timestamp，无法按时间增量同步")
     if BASIC_TABLE not in tables:

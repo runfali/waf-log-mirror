@@ -235,13 +235,13 @@ function paintRange() {
 }
 function setRouteChrome() {
   const config = {
-    overview: ['安全总览', '雷池 WAF 检测日志 · 本地只读镜像'],
+    overview: ['安全总览', 'WAF 检测日志 · 本地只读镜像'],
     logs: ['攻击日志', '逐条查看检测事件、来源、规则与请求上下文'],
     rules: ['规则与情报', '命中规则分布、攻击类型字典与观测口径'],
     ai: ['AI 研判', '基于只读聚合统计的辅助分析'],
     settings: ['设置', '账号安全、外观主题、数据源与模型接口'],
     diagnostics: ['数据源诊断', '连接、schema 指纹、本地镜像与同步历史'],
-  }[state.route] || ['安全总览', '雷池 WAF 检测日志 · 本地只读镜像'];
+  }[state.route] || ['安全总览', 'WAF 检测日志 · 本地只读镜像'];
   $('#page-title').textContent = config[0];
   $('#page-subtitle').textContent = config[1];
   $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.nav === state.route));
@@ -307,7 +307,8 @@ async function renderOverview() {
   const topType = data.types[0];
   const topSite = data.sites[0];
   const topSource = data.sources[0];
-  const srcLabel = (state.meta && state.meta.source && state.meta.source.label) || '远端雷池';
+  const rawSrcLabel = (state.meta && state.meta.source && state.meta.source.label) || '远端数据源';
+  const srcLabel = neutralBrand(rawSrcLabel);
   const highFoot = k.events ? `<span class="tag-danger">${fmtPct(k.high_pct)}</span> 事件为高危` : '暂无事件';
   const deniedFoot = k.events ? (k.denied > 0 ? `<b>${fmtNum(k.denied)}</b> 起拦截 · ${fmtPct(k.allow_pct)} 放行` : `<b>${fmtPct(k.allow_pct)}</b> 放行`) : '暂无事件';
   const html = `<div class="fade">
@@ -338,7 +339,7 @@ async function renderOverview() {
         </div>
       </div></section>
     </div>
-    <div class="note-box"><b>数据口径</b>：仅统计雷池检测事件（mgt_detect_log_basic），不含恶意 IP 情报命中；处置统计取自 action 字段，随 WAF 实际运行状态自动更新。<div class="dotline">时间范围：${esc(rangeLabel())}；数据来自 ${esc(srcLabel)} 的本地只读镜像，每 5 分钟增量同步，远端 WAF 与源站不受影响。</div></div>
+    <div class="note-box"><b>数据口径</b>：仅统计 WAF 检测事件（检测日志表），不含恶意 IP 情报命中；处置统计取自 action 字段，随 WAF 实际运行状态自动更新。<div class="dotline">时间范围：${esc(rangeLabel())}；数据来自 ${esc(srcLabel)} 的本地只读镜像，每 5 分钟增量同步，远端 WAF 与源站不受影响。</div></div>
   </div>`;
   $('#view').innerHTML = html;
   bindTrend(data.trend.points);
@@ -618,7 +619,7 @@ async function renderRules() {
       <section class="panel"><div class="panel-head"><div><h2>规则命中 Top 100</h2><p>按事件数排序 · 每页 20 条 · 仅统计检测事件</p></div><div class="side"><span class="legend"><span><i style="background:#0d9b86"></i>命中</span></span></div></div><div class="panel-body tight">${rules ? `<div class="rule-list">${rules}</div>${foot}` : `<div class="empty-state"><div class="empty-icon">${icon('empty')}</div><strong>暂无规则命中</strong><p>当前镜像没有可展示的规则记录。</p></div>`}</div></section>
       <div class="stack">
         <section class="panel"><div class="panel-head"><div><h2>攻击类型字典</h2><p>按事件数排序</p></div></div><div class="panel-body tight"><div class="type-grid">${types || `<div class="empty-state"><strong>暂无数据</strong></div>`}</div></div></section>
-        <section class="panel"><div class="panel-head"><div><h2>数据口径</h2><p>阅读数据前先看这里</p></div></div><div class="panel-body tight"><div class="note-box"><b>防御报告</b>由本地镜像生成，和雷池控制台的统计口径一致：检测事件取 mgt_detect_log_basic，请求上下文取 mgt_detect_log_detail。<div class="dotline">处置统计取自 action 字段；切换拦截模式后自动反映，无需修改工作台。</div><div class="dotline">恶意 IP 情报命中是独立口径（mgt_rule_detect_log_basic），不与攻击事件相加。</div><div class="dotline">导出 CSV 会包含请求体与请求头，请按敏感数据处理。</div></div></div></section>
+        <section class="panel"><div class="panel-head"><div><h2>数据口径</h2><p>阅读数据前先看这里</p></div></div><div class="panel-body tight"><div class="note-box"><b>防御报告</b>由本地镜像生成，和 WAF 控制台的统计口径一致：检测事件取检测日志表，请求上下文取详情表。<div class="dotline">处置统计取自 action 字段；切换拦截模式后自动反映，无需修改工作台。</div><div class="dotline">恶意 IP 情报命中是独立口径（情报命中表），不与攻击事件相加。</div><div class="dotline">导出 CSV 会包含请求体与请求头，请按敏感数据处理。</div></div></div></section>
       </div>
     </div>
   </div>`;
@@ -722,6 +723,9 @@ function fmtBytes(value) {
 function sourceModeName(mode) {
   return ({ ssh_docker: 'SSH + Docker', ssh_psql: 'SSH + psql', local_psql: '本机 psql' })[mode] || '未配置';
 }
+function neutralBrand(value) {
+  return String(value == null ? '' : value).replace(/SafeLine/gi, 'WAF').replace(/雷池/g, 'WAF');
+}
 function sourceStatus(s) {
   if (!s || !s.configured) return { cls: 'warn', text: '未配置' };
   if (s.schema_warnings && s.schema_warnings.length) return { cls: 'warn', text: '已连接 · 有兼容提示' };
@@ -736,12 +740,12 @@ function sourceCardHTML(s) {
   const pwdPlaceholder = src.ssh_password_set ? '已保存密码 · 留空不修改' : '输入 SSH 密码';
   const keyHelp = pasted ? '已保存粘贴的私钥（加密）；粘贴新内容可替换，留空保留' : '可粘贴 OpenSSH / PEM 私钥；内容加密保存，优先于路径';
   return `<section class="panel settings-card source-card">
-    <div class="panel-head"><div><h2>数据源</h2><p>只读连接雷池 PostgreSQL；保存后立即生效，可随时切换</p></div><div class="panel-head-side"><span class="status-pill ${status.cls}">${status.text}</span><a class="panel-link" href="/diagnostics">数据源诊断</a></div></div>
+    <div class="panel-head"><div><h2>数据源</h2><p>只读连接 WAF PostgreSQL；保存后立即生效，可随时切换</p></div><div class="panel-head-side"><span class="status-pill ${status.cls}">${status.text}</span><a class="panel-link" href="/diagnostics">数据源诊断</a></div></div>
     <div class="panel-body">
       <form id="source-form" class="settings-form" autocomplete="off">
         <div class="form-row three">
-          <div class="field"><label for="src-mode">连接方式</label><select id="src-mode"><option value="ssh_docker" ${mode === 'ssh_docker' ? 'selected' : ''}>SSH + Docker（雷池默认）</option><option value="ssh_psql" ${mode === 'ssh_psql' ? 'selected' : ''}>SSH + 主机 psql</option><option value="local_psql" ${mode === 'local_psql' ? 'selected' : ''}>本机 psql</option></select><span class="field-help">推荐 SSH + Docker，与雷池部署方式一致</span></div>
-          <div class="field"><label for="src-label">显示名称</label><input id="src-label" value="${esc(src.label || '')}" placeholder="例如：生产雷池"></div>
+          <div class="field"><label for="src-mode">连接方式</label><select id="src-mode"><option value="ssh_docker" ${mode === 'ssh_docker' ? 'selected' : ''}>SSH + Docker（容器内 psql）</option><option value="ssh_psql" ${mode === 'ssh_psql' ? 'selected' : ''}>SSH + 主机 psql</option><option value="local_psql" ${mode === 'local_psql' ? 'selected' : ''}>本机 psql</option></select><span class="field-help">推荐 SSH + Docker，与容器化 WAF 部署方式一致</span></div>
+          <div class="field"><label for="src-label">显示名称</label><input id="src-label" value="${esc(neutralBrand(src.label || ''))}" placeholder="例如：生产 WAF"></div>
           <div class="field"><label for="src-initial-days">初始回溯（天）</label><input id="src-initial-days" type="number" min="0" max="3650" value="${esc(String(src.initial_days == null ? 30 : src.initial_days))}"><span class="field-help">首次同步向前取多少天；之后走增量</span></div>
         </div>
         <div class="source-group" data-src-ssh>
@@ -777,7 +781,7 @@ function sourceCardHTML(s) {
           <div class="field"><label for="src-db-host">数据库主机（可选）</label><input id="src-db-host" value="${esc(src.db_host || '')}" placeholder="留空走默认 socket / 容器内 localhost"></div>
           <div class="field"><label for="src-db-port">数据库端口（可选）</label><input id="src-db-port" type="number" min="0" max="65535" value="${esc(String(src.db_port || 0))}"></div>
         </div>
-        <div class="source-status"><span class="inline-result" id="src-test-result"></span><span class="field-help">工作台只发只读查询，不修改雷池表、索引或配置；数据库密码不会保存。</span></div>
+        <div class="source-status"><span class="inline-result" id="src-test-result"></span><span class="field-help">工作台只发只读查询，不修改 WAF 表、索引或配置；数据库密码不会保存。</span></div>
         <div class="settings-actions"><button class="btn primary" id="src-save" type="submit">测试并保存</button><button class="btn" id="src-test-btn" type="button">仅测试连接</button><span class="field-help">切换数据源会二次确认并清空本地镜像；远端库不受影响</span></div>
       </form>
     </div>
@@ -1107,7 +1111,7 @@ async function runAI() {
 function diagColumns(cols) {
   const names = Object.entries(cols || {});
   if (!names.length) return '<span class="muted">未探测到列</span>';
-  return '<div class="schema-cols">' + names.map(([name, meta]) => '<span class="schema-col"><b>' + esc(name) + '</b><small>' + esc((meta && meta.type) || '') + '</small></span>').join('') + '</div>';
+  return '<details class="schema-details"><summary>查看列名与类型（' + names.length + ' 列）</summary><div class="schema-cols">' + names.map(([name, meta]) => '<span class="schema-col"><b>' + esc(name) + '</b><small>' + esc((meta && meta.type) || '') + '</small></span>').join('') + '</div></details>';
 }
 function diagSourceRow(label, value, mono) {
   return '<div class="meta-row"><span>' + esc(label) + '</span><b' + (mono ? ' class="mono"' : '') + '>' + esc(value == null || value === '' ? '—' : value) + '</b></div>';
@@ -1131,9 +1135,9 @@ async function renderDiagnostics() {
     (warnings.length ? '<section class="panel diag-warnings"><div class="panel-head"><div><h2>需要注意</h2><p>不阻断使用，但会影响数据完整性或新鲜度</p></div><span class="status-pill warn">' + fmtNum(warnings.length) + ' 项</span></div><div class="panel-body"><ul class="caveat-list">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul></div></section>' : '') +
     '<div class="grid grid-2">' +
       '<section class="panel"><div class="panel-head"><div><h2>连接</h2><p>只读会话 · ' + esc(sourceModeName(src.mode)) + '</p></div><div class="panel-head-side"><button class="btn" id="diag-probe" type="button">重新探测 schema</button></div></div><div class="panel-body"><div class="meta-list">' +
-        diagSourceRow('名称', src.label) + diagSourceRow('SSH', src.ssh_host ? (src.ssh_user + '@' + src.ssh_host + ':' + src.ssh_port) : '—', true) + diagSourceRow('认证', src.auth === 'password' ? '密码（加密保存）' : '私钥') + diagSourceRow('SSH 私钥', (src.ssh_key_pasted ? '已粘贴（加密）' : src.ssh_key), true) + diagSourceRow('容器 / psql', src.mode === 'ssh_docker' ? ((src.container || 'safeline-pg') + ' / ' + (src.psql_path || 'psql')) : (src.psql_path || 'psql'), true) + diagSourceRow('数据库', src.db_user + ' @ ' + (src.db_host || '默认') + (src.db_port ? ':' + src.db_port : '') + ' / ' + src.db_name, true) + diagSourceRow('PostgreSQL', src.version || schema.server_version) + diagSourceRow('最近探测', src.tested_at ? fmtFull(src.tested_at) : '尚未探测') + diagSourceRow('数据源指纹', src.fingerprint, true) +
+        diagSourceRow('名称', neutralBrand(src.label)) + diagSourceRow('SSH', src.ssh_host ? (src.ssh_user + '@' + src.ssh_host + ':' + src.ssh_port) : '—', true) + diagSourceRow('认证', src.auth === 'password' ? '密码（加密保存）' : '私钥') + diagSourceRow('SSH 私钥', (src.ssh_key_pasted ? '已粘贴（加密）' : src.ssh_key), true) + diagSourceRow('容器 / psql', src.mode === 'ssh_docker' ? ((src.container || 'safeline-pg') + ' / ' + (src.psql_path || 'psql')) : (src.psql_path || 'psql'), true) + diagSourceRow('数据库', src.db_user + ' @ ' + (src.db_host || '默认') + (src.db_port ? ':' + src.db_port : '') + ' / ' + src.db_name, true) + diagSourceRow('PostgreSQL', src.version || schema.server_version) + diagSourceRow('最近探测', src.tested_at ? fmtFull(src.tested_at) : '尚未探测') + diagSourceRow('数据源指纹', src.fingerprint, true) +
       '</div></div></section>' +
-      '<section class="panel"><div class="panel-head"><div><h2>表结构</h2><p>schema 指纹 ' + esc(schema.fingerprint || src.schema_fingerprint || '—') + '</p></div></div><div class="panel-body"><div class="schema-block"><div class="schema-title"><b>mgt_detect_log_basic</b><span>' + esc(schema.tables && schema.tables.basic ? '存在' : '缺失') + '</span></div>' + diagColumns(schema.columns && schema.columns.basic) + '</div><div class="schema-block"><div class="schema-title"><b>mgt_detect_log_detail</b><span>' + esc(schema.tables && schema.tables.detail ? '存在' : '缺失') + '</span></div>' + diagColumns(schema.columns && schema.columns.detail) + '</div><div class="note-box">可选列缺失会自动填空，不阻塞同步；必需列缺失会拒绝连接。schema 指纹会随数据源保存；重新探测会更新。</div></div></section>' +
+      '<section class="panel"><div class="panel-head"><div><h2>表结构</h2><p>schema 指纹 ' + esc(schema.fingerprint || src.schema_fingerprint || '—') + '</p></div></div><div class="panel-body"><div class="schema-block"><div class="schema-title"><b>检测日志表</b><span>' + esc(schema.tables && schema.tables.basic ? '存在' : '缺失') + '</span></div>' + diagColumns(schema.columns && schema.columns.basic) + '</div><div class="schema-block"><div class="schema-title"><b>请求上下文表</b><span>' + esc(schema.tables && schema.tables.detail ? '存在' : '缺失') + '</span></div>' + diagColumns(schema.columns && schema.columns.detail) + '</div><div class="note-box">可选列缺失会自动填空，不阻塞同步；必需列缺失会拒绝连接。schema 指纹会随数据源保存；重新探测会更新。</div></div></section>' +
     '</div>' +
     '<div class="grid grid-2">' +
       '<section class="panel"><div class="panel-head"><div><h2>本地镜像</h2><p>SQLite 只读镜像，不接触生产库</p></div></div><div class="panel-body"><div class="meta-list">' +
@@ -1141,7 +1145,7 @@ async function renderDiagnostics() {
       '</div><div class="chip-row">' + (types || '<span class="muted">暂无类型</span>') + '</div><div class="chip-row">' + (actions || '') + '</div></div></section>' +
       '<section class="panel"><div class="panel-head"><div><h2>同步历史</h2><p>最近 12 次 · 失败会保留错误</p></div></div><div class="panel-body tight"><div class="table-scroll"><table class="logs diag-table"><thead><tr><th>时间</th><th>状态</th><th>行数</th><th>水位</th><th>错误</th></tr></thead><tbody>' + (runs || '<tr><td colspan="5" class="muted">暂无同步记录</td></tr>') + '</tbody></table></div></div></section>' +
     '</div>' +
-    '<div class="note-box">工作台通过 SSH 进入雷池主机，以 <b>default_transaction_read_only=on</b> 会话执行 <b>COPY (SELECT …)</b>。它不会创建角色、索引、表或修改任何配置；生产数据库密码不会保存在工作台。</div>' +
+    '<div class="note-box">工作台通过 SSH 进入 WAF 主机，以 <b>default_transaction_read_only=on</b> 会话执行 <b>COPY (SELECT …)</b>。它不会创建角色、索引、表或修改任何配置；生产数据库密码不会保存在工作台。</div>' +
   '</div>';
   const rebuild = $('#diag-rebuild');
   if (rebuild) rebuild.addEventListener('click', async evt => {

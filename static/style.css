@@ -792,6 +792,13 @@ html[data-theme="dark"] .login-meta{color:var(--muted)}
 html[data-theme="dark"] .login-note{border-top-color:var(--line)}
 html[data-theme="dark"] .login-error{background:#3a1e1d;border-color:#5a2a28;color:#f0a19b}
 
+/* raw schema names stay collapsed by default */
+.schema-details{margin-top:10px;border-top:1px dashed var(--line);padding-top:9px}
+.schema-details>summary{cursor:pointer;color:var(--muted);font-size:11px;font-weight:650;list-style:none}
+.schema-details>summary::-webkit-details-marker{display:none}
+.schema-details>summary:before{content:"▸ ";color:var(--faint)}
+.schema-details[open]>summary:before{content:"▾ "}
+.schema-details .schema-block{margin-top:9px}
 @media (max-width:1080px){
   .settings-grid{grid-template-columns:1fr}
   .ai-meta-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
