@@ -355,7 +355,8 @@ def _key_path(source: dict) -> str:
     text = (source.get("ssh_key_text") or "").strip()
     if not text:
         return os.path.expanduser(source.get("ssh_key", "") or "")
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").rstrip() + "\n"
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
     folder = os.path.join(os.fspath(config.DATA_DIR), "ssh-keys")
     os.makedirs(folder, mode=0o700, exist_ok=True)
     try:
@@ -367,7 +368,7 @@ def _key_path(source: dict) -> str:
         tmp = path + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text.rstrip() + "\n")
+            handle.write(normalized)
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     try:
