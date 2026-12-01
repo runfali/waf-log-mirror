@@ -1058,23 +1058,92 @@ function aiMetaHTML(meta, base) {
 function aiEmptyHTML() {
   return `<div class="panel ai-empty"><div class="empty-icon">${icon('ai')}</div><strong>尚未生成研判</strong><p>选择一个时间范围，补充关注点，然后生成。结果只基于本地只读聚合统计；生成后会保存为按时间排列的历史卡片，可随时展开回看。</p></div>`;
 }
+function aiFactLabel(fact) {
+  if (!fact) return '';
+  const isList = Array.isArray(fact.value);
+  const value = isList
+    ? (fact.value.length + ' 项' + (fact.coverage != null ? '，覆盖 ' + (Math.round(fact.coverage * 1000) / 10) + '%' : ''))
+    : (fact.value == null ? '' : String(fact.value));
+  return (fact.label || fact.id) + (value ? ' = ' + value + (!isList && fact.unit ? ' ' + fact.unit : '') : '');
+}
+function aiEvidenceChips(ids, facts) {
+  if (!ids) return '';
+  const list = Array.isArray(ids) ? ids : [ids];
+  return list.filter(Boolean).map(id => {
+    const fact = (facts || []).find(x => x.id === id);
+    const title = fact ? aiFactLabel(fact) : ('证据编号 ' + id + '（历史报告未保存事实快照）');
+    return `<span class="evidence-chip" title="${esc(title)}">${esc(id)}</span>`;
+  }).join('');
+}
+function aiCoverageHTML(meta) {
+  meta = meta || {};
+  const detail = meta.coverage_detail || {};
+  const cov = meta.coverage || {};
+  const order = [['attack_type', '类型'], ['host', '站点'], ['src_ip', '来源'], ['rule', '规则'], ['url', 'URL']];
+  const items = order.map(([key, label]) => {
+    const d = detail[key] || {};
+    const pct = d.coverage != null ? d.coverage : cov[key];
+    if (pct == null) return '';
+    const sample = d.denominator ? `<em>${fmtNum(d.n)}/${fmtNum(d.denominator)}</em>` : '';
+    return `<span class="coverage-item"><b>${label}</b> ${Math.round(pct * 1000) / 10}%${sample}</span>`;
+  }).filter(Boolean);
+  if (!items.length) return '';
+  return `<div class="coverage-strip"><span class="coverage-label">事实覆盖率</span>${items.join('')}</div>`;
+}
+function aiFreshnessHTML(meta) {
+  meta = meta || {};
+  const f = meta.freshness || {};
+  const ts = f.last_ts || meta.data_end;
+  if (!ts && f.data_age_seconds == null) return '';
+  let age = f.data_age_seconds;
+  if (age == null && ts) age = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  let ageText = '';
+  if (age != null) {
+    if (age < 60) ageText = Math.max(0, Math.round(age)) + ' 秒前';
+    else if (age < 3600) ageText = Math.floor(age / 60) + ' 分钟前';
+    else if (age < 86400) ageText = Math.floor(age / 3600) + ' 小时前';
+    else ageText = Math.floor(age / 86400) + ' 天前';
+  }
+  const stale = !!(f.stale || (age != null && age > 1800));
+  return `<div class="ai-freshness${stale ? ' warn' : ''}">数据截至：${esc(ts ? fmtFull(ts) : '—')}${ageText ? ' · ' + esc(ageText) : ''}${stale ? ' · 已超过 30 分钟' : ''}</div>`;
+}
 function reportBodyHTML(report, meta, base, innerOnly = false) {
   report = report || {};
+  meta = meta || {};
   base = base || {};
-  const findings = (report.findings || []).map(item => `<article class="finding"><div class="finding-head"><span class="finding-mark"></span><h3>${esc(item.title || '发现')}</h3></div>${item.detail ? `<p>${esc(item.detail)}</p>` : ''}${item.evidence ? `<div class="evidence"><span>证据</span>${esc(item.evidence)}</div>` : ''}</article>`).join('');
+  const facts = meta.facts || [];
+  const findings = (report.findings || []).map(item => {
+    const ids = item.evidence_ids || [];
+    const chips = aiEvidenceChips(ids, facts);
+    const legacy = !item.kind && !ids.length;
+    const kind = legacy ? '' : (item.kind === 'fact' ? '事实' : '推断');
+    const strength = item.evidence_strength ? ({ high: '高', medium: '中', low: '低' }[item.evidence_strength] || item.evidence_strength) : '';
+    const metrics = (item.metrics || []).map(m => {
+      const fact = facts.find(x => x.id === m.fact_id);
+      return `${aiEvidenceChips([m.fact_id], facts)}${fact ? ' ' + esc(aiFactLabel(fact)) : ''}`;
+    }).filter(Boolean).join(' ');
+    return `<article class="finding"><div class="finding-head"><span class="finding-mark"></span><h3>${esc(item.title || '发现')}</h3>${kind ? `<span class="kind-badge ${item.kind === 'fact' ? 'fact' : 'inference'}">${kind}</span>` : ''}${strength ? `<span class="strength-badge ${esc(item.evidence_strength)}">证据完整度 ${esc(strength)}</span>` : ''}</div>${item.detail ? `<p>${esc(item.detail)}</p>` : ''}${item.evidence || chips ? `<div class="evidence"><span>证据</span>${item.evidence ? esc(item.evidence) : ''}${chips ? ` <span class="evidence-chips">${chips}</span>` : ''}${legacy ? ' <span class="legacy-note">旧报告，无证据编号</span>' : ''}${metrics ? ` <span class="metric-line">指标：${metrics}</span>` : ''}</div>` : ''}</article>`;
+  }).join('');
   const order = { P0: 0, P1: 1, P2: 2 };
-  const recommendations = (report.recommendations || []).slice().sort((a, b) => (order[a.priority] ?? 9) - (order[b.priority] ?? 9)).map(item => `<div class="recommendation"><span class="priority ${String(item.priority || 'P2').toLowerCase()}">${esc(item.priority || 'P2')}</span><div><strong>${esc(item.action || '')}</strong>${item.reason ? `<p>${esc(item.reason)}</p>` : ''}</div></div>`).join('');
-  const caveats = (report.caveats || []).map(x => `<li>${esc(x)}</li>`).join('');
+  const recommendations = (report.recommendations || []).slice().sort((a, b) => (order[a.priority] ?? 9) - (order[b.priority] ?? 9)).map(item => `<div class="recommendation"><span class="priority ${String(item.priority || 'P2').toLowerCase()}">${esc(item.priority || 'P2')}</span><div><strong>${esc(item.action || '')}</strong>${item.reason ? `<p>${esc(item.reason)}</p>` : ''}${item.evidence ? `<div class="evidence-chips">${aiEvidenceChips(item.evidence, facts)}</div>` : ''}</div></div>`).join('');
+  const caveats = (report.caveats || []).map(x => {
+    const text = typeof x === 'string' ? x : (x && x.text) || '';
+    const chips = x && x.evidence ? aiEvidenceChips(x.evidence, facts) : '';
+    return `<li>${esc(text)}${chips ? ` <span class="evidence-chips">${chips}</span>` : ''}</li>`;
+  }).join('');
+  const summaryChips = aiEvidenceChips(report.summary_evidence, facts);
   const raw = report.raw_text ? `<details class="raw ai-raw"><summary>查看模型原文（非结构化）</summary><pre class="code">${esc(report.raw_text)}</pre></details>` : '';
   const body = `${aiMetaHTML(meta, base)}
-    <div class="ai-summary"><div class="section-kicker">摘要</div><p>${esc(report.summary || '模型未给出摘要。')}</p></div>
+    ${aiFreshnessHTML(meta)}
+    ${aiCoverageHTML(meta)}
+    <div class="ai-summary"><div class="section-kicker">摘要</div><p>${esc(report.summary || '模型未给出摘要。')}</p>${summaryChips ? `<div class="summary-evidence">摘要证据 ${summaryChips}</div>` : ''}</div>
     <section class="ai-block"><div class="ai-block-head"><h3>发现</h3><span>${fmtNum((report.findings || []).length)} 条</span></div>${findings || '<div class="ai-none">模型未返回结构化发现。</div>'}</section>
     <section class="ai-block"><div class="ai-block-head"><h3>建议</h3><span>${fmtNum((report.recommendations || []).length)} 条</span></div>${recommendations || '<div class="ai-none">模型未返回结构化建议。</div>'}</section>
     ${caveats ? `<section class="ai-block"><div class="ai-block-head"><h3>不确定性</h3><p class="ai-caveat-intro">以下为模型对输入数据边界的说明，不是攻击结论。</p></div><ul class="caveat-list">${caveats}</ul></section>` : ''}
     ${raw}`;
   if (innerOnly) return body;
   return `<div class="panel ai-report">
-    <div class="ai-report-head"><div><div class="section-kicker">Assisted analysis</div><h2>研判结果</h2><p>${esc(base.range_label || (meta && meta.range_label) || '')}</p></div><span class="status-pill ok">${esc((meta && meta.model) || base.model || '模型')}</span></div>
+    <div class="ai-report-head"><div><div class="section-kicker">Assisted analysis</div><h2>研判结果</h2><p>${esc(base.range_label || meta.range_label || '')}</p></div><span class="status-pill ok">${esc(meta.model || base.model || '模型')}</span></div>
     ${body}
   </div>`;
 }
