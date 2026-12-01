@@ -9,6 +9,7 @@ const state = {
   filters: { host: '', attack_type: '', risk: '', action: '', src: '', q: '', start: '', end: '' },
   page: 1,
   pageSize: 50,
+  rulesPage: 1,
   meta: null,
   sync: null,
   lastTrend: [],
@@ -602,17 +603,34 @@ async function renderRules() {
   const data = await api('/api/rules');
   paintSync(data.sync);
   const max = Math.max(...data.types.map(t => Number(t.n) || 0), 1);
-  const rules = data.rules.map((r, i) => `<div class="rule-row"><span class="rule-rank">${i + 1}</span><div class="rule-name"><strong title="${esc(r.name || r.policy_name || r.rule_id)}">${esc(r.name || r.policy_name || '未命名策略')}</strong><span>规则 ${esc(r.rule_id || '—')} · ${esc(r.attack_type_name || '其他')}</span></div><span class="rule-n">${fmtNum(r.n)}<small>${fmtNum(r.ips)} IP</small></span><span class="rule-n">${fmtNum(r.sites)}<small>站点</small></span></div>`).join('');
   const types = data.types.map((t, i) => `<div class="type-card"><div class="n">${fmtNum(t.n)}</div><div class="t" title="${esc(t.name)}">${esc(t.name)}</div><div class="b"><i style="width:${Math.max(2, Number(t.n) / max * 100).toFixed(1)}%"></i></div></div>`).join('');
+  const all = (data.rules || []).slice(0, 100);
+  const perPage = 20;
+  const pages = Math.max(1, Math.ceil(all.length / perPage));
+  const page = Math.min(Math.max(1, state.rulesPage || 1), pages);
+  state.rulesPage = page;
+  const offset = (page - 1) * perPage;
+  const rules = all.slice(offset, offset + perPage).map((r, i) => `<div class="rule-row"><span class="rule-rank">${offset + i + 1}</span><div class="rule-name"><strong title="${esc(r.name || r.policy_name || r.rule_id)}">${esc(r.name || r.policy_name || '未命名策略')}</strong><span>规则 ${esc(r.rule_id || '—')} · ${esc(r.attack_type_name || '其他')}</span></div><span class="rule-n">${fmtNum(r.n)}<small>${fmtNum(r.ips)} IP</small></span><span class="rule-n">${fmtNum(r.sites)}<small>站点</small></span></div>`).join('');
+  const pager = pagerHTML(page, pages);
+  const foot = all.length ? `<div class="rule-foot"><span>显示 <b>${fmtNum(offset + 1)}</b>–<b>${fmtNum(Math.min(offset + perPage, all.length))}</b>，共 <b>${fmtNum(all.length)}</b> 条</span><div id="rule-pager">${pager}</div></div>` : '';
   $('#view').innerHTML = `<div class="fade">
     <div class="rules-layout">
-      <section class="panel"><div class="panel-head"><div><h2>规则命中 Top 50</h2><p>按事件数排序 · 仅统计检测事件</p></div><div class="side"><span class="legend"><span><i style="background:#0d9b86"></i>命中</span></span></div></div><div class="panel-body tight">${rules ? `<div class="rule-list">${rules}</div>` : `<div class="empty-state"><div class="empty-icon">${icon('empty')}</div><strong>暂无规则命中</strong><p>当前镜像没有可展示的规则记录。</p></div>`}</div></section>
+      <section class="panel"><div class="panel-head"><div><h2>规则命中 Top 100</h2><p>按事件数排序 · 每页 20 条 · 仅统计检测事件</p></div><div class="side"><span class="legend"><span><i style="background:#0d9b86"></i>命中</span></span></div></div><div class="panel-body tight">${rules ? `<div class="rule-list">${rules}</div>${foot}` : `<div class="empty-state"><div class="empty-icon">${icon('empty')}</div><strong>暂无规则命中</strong><p>当前镜像没有可展示的规则记录。</p></div>`}</div></section>
       <div class="stack">
         <section class="panel"><div class="panel-head"><div><h2>攻击类型字典</h2><p>按事件数排序</p></div></div><div class="panel-body tight"><div class="type-grid">${types || `<div class="empty-state"><strong>暂无数据</strong></div>`}</div></div></section>
         <section class="panel"><div class="panel-head"><div><h2>数据口径</h2><p>阅读数据前先看这里</p></div></div><div class="panel-body tight"><div class="note-box"><b>防御报告</b>由本地镜像生成，和雷池控制台的统计口径一致：检测事件取 mgt_detect_log_basic，请求上下文取 mgt_detect_log_detail。<div class="dotline">处置统计取自 action 字段；切换拦截模式后自动反映，无需修改工作台。</div><div class="dotline">恶意 IP 情报命中是独立口径（mgt_rule_detect_log_basic），不与攻击事件相加。</div><div class="dotline">导出 CSV 会包含请求体与请求头，请按敏感数据处理。</div></div></div></section>
       </div>
     </div>
   </div>`;
+  const pagerEl = $('#rule-pager');
+  if (pagerEl) pagerEl.addEventListener('click', evt => {
+    const btn = evt.target.closest('button[data-page]');
+    if (!btn || btn.disabled) return;
+    const next = Number(btn.dataset.page);
+    if (!next || next === state.rulesPage) return;
+    state.rulesPage = next;
+    renderRules();
+  });
 }
 
 /* ---------------- drawer ---------------- */
@@ -714,7 +732,9 @@ function sourceCardHTML(s) {
   const status = sourceStatus(src);
   const mode = src.mode || 'ssh_docker';
   const auth = src.auth || 'key';
+  const pasted = !!src.ssh_key_pasted;
   const pwdPlaceholder = src.ssh_password_set ? '已保存密码 · 留空不修改' : '输入 SSH 密码';
+  const keyHelp = pasted ? '已保存粘贴的私钥（加密）；粘贴新内容可替换，留空保留' : '可粘贴 OpenSSH / PEM 私钥；内容加密保存，优先于路径';
   return `<section class="panel settings-card source-card">
     <div class="panel-head"><div><h2>数据源</h2><p>只读连接雷池 PostgreSQL；保存后立即生效，可随时切换</p></div><div class="panel-head-side"><span class="status-pill ${status.cls}">${status.text}</span><a class="panel-link" href="/diagnostics">数据源诊断</a></div></div>
     <div class="panel-body">
@@ -732,8 +752,18 @@ function sourceCardHTML(s) {
           </div>
           <div class="form-row three">
             <div class="field"><label for="src-auth">认证方式</label><select id="src-auth"><option value="key" ${auth === 'key' ? 'selected' : ''}>私钥</option><option value="password" ${auth === 'password' ? 'selected' : ''}>密码</option></select></div>
-            <div class="field" data-src-key><label for="src-key">私钥路径</label><input id="src-key" value="${esc(src.ssh_key || '')}" placeholder="~/.ssh/id_rsa" autocomplete="off"><span class="field-help">运行工作台的系统用户可读</span></div>
+            <div class="field" data-src-key><label for="src-key">私钥路径</label><input id="src-key" value="${esc(src.ssh_key || '')}" placeholder="${pasted ? '已使用粘贴私钥；改用路径请先清除' : '~/.ssh/id_rsa'}" autocomplete="off"><span class="field-help">运行工作台的系统用户可读；与粘贴内容同时存在时优先使用粘贴内容</span></div>
             <div class="field" data-src-password><label for="src-password">SSH 密码</label><input id="src-password" type="password" value="" placeholder="${esc(pwdPlaceholder)}" autocomplete="new-password"><span class="field-help">加密保存在本机；留空保留已保存密码</span></div>
+          </div>
+          <div class="form-row single" data-src-key>
+            <div class="field">
+              <label for="src-key-text">粘贴私钥内容</label>
+              <textarea id="src-key-text" class="source-key-textarea" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" autocomplete="off" spellcheck="false"></textarea>
+              <span class="field-help">${keyHelp}</span>
+            </div>
+          </div>
+          <div class="form-row" data-src-key ${pasted ? '' : 'hidden'}>
+            <label class="checkline"><input type="checkbox" id="src-key-clear"> 清除已保存的私钥内容，改用路径</label>
           </div>
         </div>
         <div class="form-row three">
@@ -763,6 +793,8 @@ function sourcePayload() {
     ssh_user: val('#src-user'),
     auth: val('#src-auth'),
     ssh_key: val('#src-key'),
+    ssh_key_text: $('#src-key-text')?.value || '',
+    ssh_key_clear: !!$('#src-key-clear')?.checked,
     ssh_password: $('#src-password')?.value || '',
     container: val('#src-container'),
     psql_path: val('#src-psql') || 'psql',
@@ -1098,7 +1130,7 @@ async function renderDiagnostics() {
     (warnings.length ? '<section class="panel diag-warnings"><div class="panel-head"><div><h2>需要注意</h2><p>不阻断使用，但会影响数据完整性或新鲜度</p></div><span class="status-pill warn">' + fmtNum(warnings.length) + ' 项</span></div><div class="panel-body"><ul class="caveat-list">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul></div></section>' : '') +
     '<div class="grid grid-2">' +
       '<section class="panel"><div class="panel-head"><div><h2>连接</h2><p>只读会话 · ' + esc(sourceModeName(src.mode)) + '</p></div><div class="panel-head-side"><button class="btn" id="diag-probe" type="button">重新探测 schema</button></div></div><div class="panel-body"><div class="meta-list">' +
-        diagSourceRow('名称', src.label) + diagSourceRow('SSH', src.ssh_host ? (src.ssh_user + '@' + src.ssh_host + ':' + src.ssh_port) : '—', true) + diagSourceRow('认证', src.auth === 'password' ? '密码（加密保存）' : '私钥') + diagSourceRow('SSH 私钥', src.ssh_key, true) + diagSourceRow('容器 / psql', src.mode === 'ssh_docker' ? ((src.container || 'safeline-pg') + ' / ' + (src.psql_path || 'psql')) : (src.psql_path || 'psql'), true) + diagSourceRow('数据库', src.db_user + ' @ ' + (src.db_host || '默认') + (src.db_port ? ':' + src.db_port : '') + ' / ' + src.db_name, true) + diagSourceRow('PostgreSQL', src.version || schema.server_version) + diagSourceRow('最近探测', src.tested_at ? fmtFull(src.tested_at) : '尚未探测') + diagSourceRow('数据源指纹', src.fingerprint, true) +
+        diagSourceRow('名称', src.label) + diagSourceRow('SSH', src.ssh_host ? (src.ssh_user + '@' + src.ssh_host + ':' + src.ssh_port) : '—', true) + diagSourceRow('认证', src.auth === 'password' ? '密码（加密保存）' : '私钥') + diagSourceRow('SSH 私钥', (src.ssh_key_pasted ? '已粘贴（加密）' : src.ssh_key), true) + diagSourceRow('容器 / psql', src.mode === 'ssh_docker' ? ((src.container || 'safeline-pg') + ' / ' + (src.psql_path || 'psql')) : (src.psql_path || 'psql'), true) + diagSourceRow('数据库', src.db_user + ' @ ' + (src.db_host || '默认') + (src.db_port ? ':' + src.db_port : '') + ' / ' + src.db_name, true) + diagSourceRow('PostgreSQL', src.version || schema.server_version) + diagSourceRow('最近探测', src.tested_at ? fmtFull(src.tested_at) : '尚未探测') + diagSourceRow('数据源指纹', src.fingerprint, true) +
       '</div></div></section>' +
       '<section class="panel"><div class="panel-head"><div><h2>表结构</h2><p>schema 指纹 ' + esc(schema.fingerprint || src.schema_fingerprint || '—') + '</p></div></div><div class="panel-body"><div class="schema-block"><div class="schema-title"><b>mgt_detect_log_basic</b><span>' + esc(schema.tables && schema.tables.basic ? '存在' : '缺失') + '</span></div>' + diagColumns(schema.columns && schema.columns.basic) + '</div><div class="schema-block"><div class="schema-title"><b>mgt_detect_log_detail</b><span>' + esc(schema.tables && schema.tables.detail ? '存在' : '缺失') + '</span></div>' + diagColumns(schema.columns && schema.columns.detail) + '</div><div class="note-box">可选列缺失会自动填空，不阻塞同步；必需列缺失会拒绝连接。schema 指纹会随数据源保存；重新探测会更新。</div></div></section>' +
     '</div>' +

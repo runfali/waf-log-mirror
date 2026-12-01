@@ -306,6 +306,23 @@ def _source_merge(conn, body: dict):
     if password is not None and str(password) != "":
         cfg["ssh_password"] = str(password)[:500]
         new_password = True
+    key_action = ""
+    key_text = payload.get("ssh_key_text")
+    if key_text is not None:
+        text = str(key_text or "").strip()
+        if text:
+            cfg["ssh_key_text"] = text[:65536]
+            key_action = "new"
+        elif payload.get("ssh_key_clear"):
+            cfg["ssh_key_text"] = ""
+            key_action = "clear"
+        else:
+            cfg["ssh_key_text"] = saved.get("ssh_key_text", "")
+    elif payload.get("ssh_key_clear"):
+        cfg["ssh_key_text"] = ""
+        key_action = "clear"
+    if cfg.get("auth") != "key":
+        cfg["ssh_key_text"] = ""
     identity_changed = source.fingerprint(cfg) != source.fingerprint(saved)
     if cfg.get("auth") == "password":
         if identity_changed and not new_password:
@@ -314,7 +331,7 @@ def _source_merge(conn, body: dict):
             cfg["ssh_password"] = saved.get("ssh_password", "")
     else:
         cfg["ssh_password"] = ""
-    return cfg, raw, new_password, identity_changed
+    return cfg, raw, new_password, identity_changed, key_action
 
 
 def _settings_write(conn, pairs: dict) -> None:
@@ -327,7 +344,7 @@ def _settings_write(conn, pairs: dict) -> None:
     conn.commit()
 
 
-def _save_source_settings(conn, cfg: dict, probe: dict, new_password: bool) -> None:
+def _save_source_settings(conn, cfg: dict, probe: dict, new_password: bool, key_action: str = "") -> None:
     pairs = source.to_settings(cfg)
     pairs["source_fingerprint"] = source.fingerprint(cfg)
     pairs["source_schema_json"] = json.dumps(probe["schema"], ensure_ascii=False, sort_keys=True)
@@ -337,6 +354,12 @@ def _save_source_settings(conn, cfg: dict, probe: dict, new_password: bool) -> N
         pairs["source_ssh_password_enc"] = crypto.encrypt(cfg.get("ssh_password", ""))
     elif cfg.get("auth") != "password":
         pairs["source_ssh_password_enc"] = ""
+    if cfg.get("auth") != "key":
+        pairs["source_ssh_key_enc"] = ""
+    elif key_action == "new":
+        pairs["source_ssh_key_enc"] = crypto.encrypt(cfg.get("ssh_key_text", ""))
+    elif key_action == "clear":
+        pairs["source_ssh_key_enc"] = ""
     _settings_write(conn, pairs)
 
 
@@ -710,7 +733,7 @@ def _openai_chat(cfg: dict, messages: list, max_tokens=None, temperature=None):
     return content, data
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "SafeLineConsole/1.3.0"
+    server_version = "SafeLineConsole/1.3.1"
     sys_version = ""
     protocol_version = "HTTP/1.1"
 
@@ -965,7 +988,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(429, {"ok": False, "message": "已有数据源测试或保存操作，请稍后再试"})
         conn = connect()
         try:
-            cfg, raw, _, _ = _source_merge(conn, body)
+            cfg, raw, _, _, _ = _source_merge(conn, body)
             errors = source.validate(cfg)
             if errors:
                 return self._json(400, {"ok": False, "message": "；".join(errors)})
@@ -996,7 +1019,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(429, {"ok": False, "message": "已有数据源测试或保存操作，请稍后再试"})
         conn = connect()
         try:
-            cfg, raw, new_password, changed = _source_merge(conn, body)
+            cfg, raw, new_password, changed, key_action = _source_merge(conn, body)
             errors = source.validate(cfg)
             if errors:
                 return self._json(400, {"ok": False, "message": "；".join(errors)})
@@ -1016,14 +1039,14 @@ class Handler(BaseHTTPRequestHandler):
                     if not acquired:
                         return self._json(409, {"ok": False, "message": "同步任务正在运行，请稍后再切换数据源"})
                     old_source = {key: raw.get(key, "") for key in source.SOURCE_KEYS}
-                    _save_source_settings(conn, cfg, probe, new_password)
+                    _save_source_settings(conn, cfg, probe, new_password, key_action)
                     try:
                         reset_mirror(conn)
                     except Exception:
                         _settings_write(conn, old_source)
                         raise
             else:
-                _save_source_settings(conn, cfg, probe, new_password)
+                _save_source_settings(conn, cfg, probe, new_password, key_action)
             pub = _source_summary(conn)
             self._spawn_sync()
             return self._json(200, {
@@ -1394,7 +1417,7 @@ class Handler(BaseHTTPRequestHandler):
     def _rules(self, conn):
         rules = [dict(r) for r in conn.execute(
             "SELECT rule_id, policy_name, COUNT(*) n, COUNT(DISTINCT src_ip) ips, COUNT(DISTINCT host) sites, "
-            "MAX(attack_type) attack_type FROM events GROUP BY rule_id, policy_name ORDER BY n DESC LIMIT 50"
+            "MAX(attack_type) attack_type FROM events GROUP BY rule_id, policy_name ORDER BY n DESC LIMIT 100"
         )]
         for rule in rules:
             rule["name"] = rule_label(rule.get("rule_id"), rule.get("attack_type"))

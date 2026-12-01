@@ -76,7 +76,7 @@ TEXT_LIMITS = {
 
 SOURCE_KEYS = (
     "source_mode", "source_label", "source_ssh_host", "source_ssh_port",
-    "source_ssh_user", "source_auth", "source_ssh_key",
+    "source_ssh_user", "source_auth", "source_ssh_key", "source_ssh_key_enc",
     "source_ssh_password_enc", "source_container", "source_db_user",
     "source_db_name", "source_psql_path", "source_db_host", "source_db_port",
     "source_initial_days", "source_timeout", "source_fingerprint",
@@ -128,6 +128,7 @@ def default_source() -> dict:
         "ssh_user": _env("SSH_USER") or user,
         "auth": _env("SSH_AUTH", "key") or "key",
         "ssh_key": _env("SSH_KEY") or os.path.expanduser("~/.ssh/id_rsa"),
+        "ssh_key_text": "",
         "ssh_password": "",
         "container": _env("SAFELINE_PG_CONTAINER", "safeline-pg"),
         "db_user": _env("SAFELINE_DB_USER", "safeline-ce"),
@@ -148,6 +149,13 @@ def from_settings(values: dict) -> dict:
             password = crypto.decrypt(encrypted)
         except Exception:
             password = ""
+    key_text = ""
+    encrypted_key = values.get("source_ssh_key_enc", "")
+    if encrypted_key:
+        try:
+            key_text = crypto.decrypt(encrypted_key)
+        except Exception:
+            key_text = ""
     return {
         "mode": values.get("source_mode", ""),
         "label": values.get("source_label", ""),
@@ -156,6 +164,7 @@ def from_settings(values: dict) -> dict:
         "ssh_user": values.get("source_ssh_user", "root") or "root",
         "auth": values.get("source_auth", "key") or "key",
         "ssh_key": values.get("source_ssh_key", ""),
+        "ssh_key_text": key_text,
         "ssh_password": password,
         "container": values.get("source_container", "safeline-pg") or "safeline-pg",
         "db_user": values.get("source_db_user", "safeline-ce") or "safeline-ce",
@@ -265,8 +274,10 @@ def validate(source: dict) -> list:
         if auth not in AUTHS:
             errors.append("SSH 认证方式无效")
         if auth == "key":
-            if not (source.get("ssh_key") or "").strip():
-                errors.append("SSH 私钥路径不能为空")
+            if not (source.get("ssh_key") or "").strip() and not (source.get("ssh_key_text") or "").strip():
+                errors.append("SSH 私钥路径或私钥内容不能为空")
+            elif len((source.get("ssh_key_text") or "").strip()) > 65536:
+                errors.append("SSH 私钥内容过长")
         elif not (source.get("ssh_password") or ""):
             errors.append("SSH 密码不能为空")
     if mode == "ssh_docker":
@@ -292,6 +303,7 @@ def validate(source: dict) -> list:
 
 def public(source: dict, values: dict = None) -> dict:
     values = values or {}
+    pasted_key = bool(values.get("source_ssh_key_enc") or (source.get("ssh_key_text") or "").strip())
     return {
         "configured": configured(source),
         "label": label(source),
@@ -300,7 +312,9 @@ def public(source: dict, values: dict = None) -> dict:
         "ssh_port": _int(source.get("ssh_port", 22), 22),
         "ssh_user": source.get("ssh_user", "root"),
         "auth": source.get("auth", "key"),
-        "ssh_key": source.get("ssh_key", ""),
+        "ssh_key": "" if pasted_key else source.get("ssh_key", ""),
+        "ssh_key_set": bool(pasted_key or (source.get("ssh_key") or "").strip()),
+        "ssh_key_pasted": pasted_key,
         "ssh_password_set": bool(values.get("source_ssh_password_enc") or source.get("ssh_password")),
         "container": source.get("container", "safeline-pg"),
         "db_user": source.get("db_user", "safeline-ce"),
@@ -336,6 +350,33 @@ def _askpass_path() -> str:
     return path
 
 
+def _key_path(source: dict) -> str:
+    """Materialize a pasted private key as a 0600 file; path auth stays untouched."""
+    text = (source.get("ssh_key_text") or "").strip()
+    if not text:
+        return os.path.expanduser(source.get("ssh_key", "") or "")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    folder = os.path.join(os.fspath(config.DATA_DIR), "ssh-keys")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(folder, 0o700)
+    except OSError:
+        pass
+    path = os.path.join(folder, digest + ".key")
+    if not os.path.exists(path):
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text.rstrip() + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
+
+
 def _ssh_command(source: dict, remote_command: str) -> list:
     args = [
         "ssh", "-T",
@@ -354,7 +395,7 @@ def _ssh_command(source: dict, remote_command: str) -> list:
         ]
     else:
         args += [
-            "-i", os.path.expanduser(source.get("ssh_key", "") or ""),
+            "-i", _key_path(source),
             "-o", "IdentitiesOnly=yes",
             "-o", "BatchMode=yes",
             "-o", "PreferredAuthentications=publickey",
@@ -422,9 +463,9 @@ def build_command(source: dict, sql: str, inspect: bool = False):
 
 
 def _scrub(text: str, source: dict) -> str:
-    password = source.get("ssh_password") or ""
-    if password:
-        text = text.replace(password, "***")
+    for secret in (source.get("ssh_password") or "", source.get("ssh_key_text") or ""):
+        if secret:
+            text = text.replace(secret, "***")
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     return "\n".join(lines[-4:])[:1200] or "无详细错误"
 
