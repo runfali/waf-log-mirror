@@ -203,6 +203,8 @@ def main():
                         content, facts if mode == "grounded" else None,
                         grounded=(mode == "grounded"), freshness=ctx.get("freshness"))
                     score = _score(normalized if mode == "grounded" else (raw_obj or {}), facts, mode)
+                    score["raw_json_valid"] = isinstance(raw_obj, dict)
+                    score["json_valid"] = isinstance(raw_obj, dict)
                     score.update({"date": row["date"], "mode": mode,
                                   "latency_ms": round(latency, 2), "content_chars": len(content or "")})
                 except Exception as exc:  # noqa: BLE001
@@ -221,7 +223,7 @@ def main():
             return {"calls": 0}
         return {
             "calls": len(items),
-            "json_valid_rate": round(sum(1 for x in items if x.get("json_valid")) / len(items), 3),
+            "json_valid_rate": round(sum(1 for x in items if x.get("raw_json_valid", x.get("json_valid"))) / len(items), 3),
             "avg_latency_ms": round(sum(x.get("latency_ms", 0) for x in items) / len(items), 2),
             "avg_findings": round(sum(x.get("findings", 0) for x in items) / len(items), 2),
             "avg_citation_rate": round(sum(x.get("citation_rate", 0) for x in items) / len(items), 3),

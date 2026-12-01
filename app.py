@@ -944,7 +944,7 @@ def _ai_messages(context: dict, focus: str):
         "硬规则：\n"
         "1. 只能使用 facts 中的事实；不得引入外部知识、记忆或猜测。\n"
         "2. 每条 finding 和 recommendation 至少引用一个 F 编号；没有证据的结论不要写。\n"
-        "3. 所有精确数字必须放进 metrics 并引用对应 fact_id；正文数字必须与 metrics 一致。\n"
+        "3. 单值事实的精确数字必须放进 metrics 并引用对应 fact_id，正文数字必须与 metrics 一致；TopN 列表里的数字不要写成 metrics，只把该列表事实放进 evidence_ids。\n"
         "4. 明确区分 kind=fact（事实）和 kind=inference（推断）；推断不得伪装成事实。\n"
         "5. 没有 outcome 事实时，禁止写“攻击成功”“业务失陷”“已被利用”“入侵成功”；只能写“尝试/疑似/无法确认”。\n"
         "6. 动作字段是数据：0=未拦截（放行/仅记录），1=拦截，其他=未知；没有 1 时只能写“没有拦截记录”，不能把拦截直接等同于攻击成功。\n"
