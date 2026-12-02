@@ -8,7 +8,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 
 它不修改雷池数据库、不创建索引或角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
 
-**版本** v1.3.9 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
+**版本** v1.3.10 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
 
 > **非官方项目。** WAF Log Mirror 与北京长亭科技有限公司及其 SafeLine / 雷池团队没有隶属、合作、赞助、认证或背书关系。“SafeLine”“雷池”是其各自权利人的商标，本项目仅在说明兼容对象时使用。详见 [NOTICE.md](NOTICE.md) 与 [开源与法律声明](#开源与法律声明)。
 
@@ -70,6 +70,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 - **规则与情报**：规则命中 Top 100，每页 20 条；服务端只查前 100，避免大表全量排序。
 - **AI 研判（可选）**：兼容任意 OpenAI `chat/completions` 接口；只发送聚合统计，不发送请求体/头/payload；输出需人工复核。
 - **设置**：修改密码、日间/夜间/跟随系统主题、SSH 密码与私钥内容加密保存、数据源测试与切换、二次确认清空本地镜像。
+- **大屏适配**：1900px 以上自动加宽内容区，并同步提高字号、表格行高与控件高度；2K 下不必再放大浏览器。
 - **数据源诊断**：连接摘要、schema 指纹与列、缺失列提示、本地镜像覆盖、同步历史与告警。
 - **零第三方 Python 依赖**：标准库 `http.server` + `sqlite3`；本地 SVG 图表，无 CDN、无外部字体。
 

@@ -888,3 +888,244 @@ html[data-theme="dark"] .login-error{background:#3a1e1d;border-color:#5a2a28;col
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
+
+/* ---------- large desktop: 2K and above ---------- */
+@media (min-width:1900px){
+  :root{--sidebar-w:280px;--r:16px;--r-sm:10px;--shadow:0 14px 40px rgba(13,41,56,.07)}
+  body{font-size:16px;line-height:1.6}
+  .section-kicker{font-size:11px;margin-bottom:5px}
+
+  /* shell */
+  .sidebar{padding:28px 18px 18px}
+  .brand{gap:14px;padding:2px 8px 30px}
+  .brand-mark{width:42px;height:42px;flex-basis:42px;border-radius:12px}
+  .brand-mark svg{width:23px;height:23px}
+  .brand strong{font-size:18px}
+  .brand span{font-size:12px}
+  .nav{gap:5px}
+  .nav-label{font-size:11px;padding:9px 13px 8px}
+  .nav-item{font-size:15px;gap:12px;padding:11px 13px}
+  .nav-item svg{width:19px;height:19px;flex-basis:19px}
+  .nav-item .count{font-size:11px;padding:2px 8px}
+  .sync-card{padding:15px 14px 14px;margin:14px 4px}
+  .sync-line{font-size:13px}
+  .sync-meta{font-size:11.5px}
+  .sync-btn{font-size:12.5px;padding:8px 10px}
+  .readonly-badge{font-size:11.5px;padding:7px 9px}
+  .user-row{font-size:13px;padding:12px 8px 2px}
+  .avatar{width:30px;height:30px;font-size:12px}
+  .topbar{min-height:88px;padding:16px max(40px, calc((100% - 2080px) / 2 + 40px));gap:22px}
+  .eyebrow{font-size:11px}
+  .page-heading h1{font-size:25px}
+  .page-heading p{font-size:13px}
+  .top-actions{gap:12px}
+  .range-pills{padding:4px}
+  .range-pills button{font-size:13px;padding:7px 13px}
+  .icon-btn{width:40px;height:40px}
+  .icon-btn svg{width:18px;height:18px}
+  .content{max-width:2080px;padding:32px 40px 56px}
+
+  /* overview */
+  .kpi-grid{gap:16px;margin-bottom:22px}
+  .kpi{padding:19px 20px 17px}
+  .kpi-icon{width:34px;height:34px;margin-bottom:14px}
+  .kpi-icon svg{width:17px;height:17px}
+  .kpi-label{font-size:12.5px}
+  .kpi-value{font-size:32px}
+  .kpi-value small{font-size:14px}
+  .kpi-foot{font-size:12px}
+  .grid{gap:20px}
+  .stack{gap:20px}
+  .panel-head{padding:20px 22px 0;gap:14px}
+  .panel-head h2{font-size:17px}
+  .panel-head p{font-size:12.5px}
+  .panel-body{padding:18px 22px 22px}
+  .panel-body.tight{padding:12px 22px 22px}
+  .panel-link,.legend,.seg button{font-size:12px}
+  .legend{gap:14px}
+  .legend i{width:8px;height:8px}
+  .chart-axis{font-size:11.5px}
+  .chart-tip{font-size:12px;padding:8px 10px}
+  .chart-tip b{font-size:13.5px}
+  .donut-layout{gap:20px;min-height:200px}
+  .donut,.donut svg{width:168px;height:168px;flex-basis:168px}
+  .donut circle{stroke-width:17}
+  .donut-center strong{font-size:25px}
+  .donut-center span{font-size:11px}
+  .dl-row{font-size:12.5px;gap:8px}
+  .dl-pct{font-size:11.5px}
+  .bar-list{gap:13px}
+  .bar-row{grid-template-columns:minmax(0,1fr) 56px;gap:10px}
+  .bar-label{font-size:13px}
+  .bar-sub{font-size:11px}
+  .bar-value{font-size:12.5px}
+  .bar-value small{font-size:10.5px}
+  .bar-track{height:7px}
+  .insight{padding:14px 15px}
+  .insight .k{font-size:11px}
+  .insight .v{font-size:13.5px}
+  .empty-state strong{font-size:14px}
+  .empty-state p{font-size:12.5px;max-width:340px}
+
+  /* filters, tables, buttons */
+  .filters{padding:18px 20px;margin-bottom:18px}
+  .filter-grid{gap:12px}
+  .field label{font-size:11.5px}
+  .field select,.field input{height:38px;font-size:13px;padding:0 11px}
+  .field select{background-position:right 11px center;padding-right:30px}
+  .filter-actions{gap:9px}
+  .btn{height:38px;font-size:13px;padding:0 16px}
+  .btn svg{width:15px;height:15px}
+  .filter-meta{font-size:12px;margin-top:12px;padding-top:11px}
+  .chip{font-size:11.5px;padding:3px 9px}
+  table.logs{font-size:13px}
+  table.logs thead th{font-size:11px;padding:11px 12px}
+  table.logs tbody td{padding:11px 12px}
+  .t-time{font-size:12px}
+  .t-time .d{font-size:11px}
+  .t-host{max-width:190px}
+  .t-ip{font-size:12px}
+  .t-ip small{font-size:11.5px}
+  .t-url{max-width:520px;font-size:11.5px}
+  .t-url .m{font-size:11.5px}
+  .t-rule{font-size:11px;max-width:120px}
+  .badge{font-size:11px;padding:3px 8px}
+  .table-foot{padding:14px 18px;gap:14px}
+  .table-foot .count{font-size:12px}
+  .pager button{min-width:32px;height:32px;font-size:12px}
+  .page-size{font-size:11.5px}
+  .page-size select{height:30px;font-size:11.5px;padding:0 6px}
+
+  /* drawer */
+  .drawer{width:min(760px,94vw)}
+  .drawer-head{padding:22px 26px 18px}
+  .drawer-head h2{font-size:20px}
+  .drawer-head p{font-size:12px}
+  .drawer-body{padding:22px 26px 36px}
+  .detail-section h3{font-size:11.5px}
+  .detail-item{padding:11px 13px}
+  .detail-item .k{font-size:11px}
+  .detail-item .v{font-size:13px}
+  .detail-item .v.mono{font-size:12px}
+  .detail-url{font-size:12px;padding:12px 13px}
+  .detail-url .method{font-size:10.5px}
+  .copy-btn{font-size:11px;padding:4px 9px}
+  pre.code{font-size:12px;max-height:320px;padding:13px 14px}
+  details.raw summary{font-size:12px;padding:9px 12px}
+
+  /* rules */
+  .rule-row{grid-template-columns:34px minmax(0,1fr) 80px 70px;gap:12px;padding:12px 0}
+  .rule-rank{width:26px;height:26px;font-size:11px}
+  .rule-name strong{font-size:12.5px}
+  .rule-name span{font-size:11px}
+  .rule-n{font-size:12.5px}
+  .rule-n small{font-size:10.5px}
+  .rule-foot{font-size:11.5px;padding-top:14px}
+  .type-card{padding:11px 12px}
+  .type-card .n{font-size:19px}
+  .type-card .t{font-size:11px}
+  .note-box{font-size:12px;padding:13px 14px}
+
+  .toast{font-size:13px;padding:11px 18px;bottom:32px}
+  .loading{font-size:12.5px}
+
+  /* settings */
+  .settings-page{max-width:1760px;margin-left:auto;margin-right:auto}
+  .settings-head h2,.ai-head h2{font-size:27px}
+  .settings-head p,.ai-head p{font-size:13px}
+  .settings-head-meta,.ai-head-side{font-size:11.5px}
+  .settings-form{gap:15px}
+  .form-row{gap:14px}
+  .settings-card .field input,.settings-card .field select{height:44px;font-size:13.5px}
+  .field-help{font-size:11.5px}
+  .switch-row{padding:13px 14px}
+  .switch-row b{font-size:13.5px}
+  .switch-row small{font-size:11.5px}
+  .theme-card{padding:13px 14px}
+  .theme-copy strong{font-size:13.5px}
+  .theme-copy small{font-size:11.5px}
+  .meta-row{font-size:13px;padding:11px 0}
+  .status-pill{font-size:11px;padding:4px 9px}
+  .inline-result{font-size:12px}
+  .schema-title{font-size:13px}
+  .schema-col b{font-size:11px}
+  .schema-col small{font-size:11px}
+  .diag-table th{font-size:11px}
+  .diag-table td{font-size:11.5px}
+  .schema-details>summary{font-size:12.5px}
+
+  /* AI analysis */
+  .ai-gate{padding:17px 19px;gap:15px}
+  .ai-gate strong{font-size:13.5px}
+  .ai-gate p{font-size:12px}
+  .ai-controls{padding:18px 20px}
+  .ai-range button{font-size:12.5px;padding:7px 13px}
+  .ai-controls .field input{height:44px;font-size:13.5px}
+  .ai-control-foot{font-size:11.5px}
+  .ai-model-name{font-size:11px;max-width:300px}
+  .ai-report{padding:24px 26px}
+  .ai-report-head h2{font-size:21px}
+  .ai-report-head p{font-size:12px}
+  .ai-meta-grid>div{padding:11px 12px}
+  .ai-meta-grid span{font-size:11px}
+  .ai-meta-grid b{font-size:12px}
+  .ai-summary p{font-size:13.5px}
+  .ai-block-head h3{font-size:12.5px}
+  .ai-block-head span{font-size:11px}
+  .finding{padding:13px 15px;margin-top:9px}
+  .finding h3{font-size:13.5px}
+  .finding p{font-size:12.5px}
+  .evidence{font-size:12px;padding:8px 10px}
+  .evidence span{font-size:11px}
+  .kind-badge,.strength-badge{font-size:11px;padding:2px 7px}
+  .evidence-chip{font-size:11px;padding:2px 6px}
+  .legacy-note{font-size:10.5px}
+  .metric-line,.summary-evidence{font-size:11px}
+  .ai-freshness{font-size:11.5px}
+  .coverage-strip{font-size:11px;padding:8px 10px;gap:7px 12px}
+  .coverage-label{font-size:11px}
+  .coverage-item em{font-size:11px}
+  .recommendation{padding:12px 0}
+  .priority{flex-basis:34px;height:22px;font-size:11px}
+  .recommendation strong{font-size:13px}
+  .recommendation p{font-size:12px}
+  .caveat-list{font-size:12px;line-height:1.8}
+  .ai-none,.ai-empty p{font-size:12px}
+  .ai-empty strong{font-size:14px}
+  .ai-caveat-intro{font-size:11.5px}
+  .ai-running{padding:16px 19px}
+  .ai-running-head strong{font-size:13.5px}
+  .ai-running-head p{font-size:12px}
+  .ai-running-elapsed{font-size:13.5px}
+  .ai-running-focus{font-size:12px;padding:8px 12px}
+  .ai-running-hint{font-size:11px}
+  .ai-history-head h2{font-size:19px}
+  .ai-history-head p{font-size:12px}
+  .ai-history-head > span{font-size:11px}
+  .ai-history-day{font-size:11.5px}
+  .ai-history-day em{font-size:11px}
+  .ai-history-summary{grid-template-columns:150px minmax(0,1fr) 18px;gap:14px;padding:13px 15px}
+  .ai-history-time strong{font-size:11.5px}
+  .ai-history-time em{font-size:11px}
+  .ai-history-snippet{font-size:12px}
+  .ai-history-tags span{font-size:11px}
+  .ai-history-body{padding:0 15px 15px}
+  .ai-history-loading{font-size:11.5px}
+
+  /* login */
+  .login-card{max-width:420px}
+  .login-card h2{font-size:30px}
+  .login-card .sub{font-size:13.5px}
+  .login-field label{font-size:12px}
+  .login-input input{height:48px;font-size:15px}
+  .login-submit{height:49px;font-size:15px}
+  .login-note{font-size:11.5px}
+  .login-meta{font-size:11px}
+  .login-copy p{font-size:15px;max-width:520px}
+  .login-point{font-size:13px}
+  .login-point b{font-size:13.5px}
+  .login-foot{font-size:11px}
+
+  /* primary actions align with 44px fields */
+  .settings-actions .btn,.ai-control-row .btn,.ai-gate .btn{height:44px;font-size:13.5px}
+}

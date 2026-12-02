@@ -20,7 +20,7 @@ def _load_env_file() -> None:
 
 _load_env_file()
 
-APP_VERSION = "1.3.9"
+APP_VERSION = "1.3.10"
 AI_TIMEOUT_SECONDS = int(os.environ.get("AI_TIMEOUT_SECONDS", "120"))
 AI_DEFAULT_MAX_TOKENS = 16384
 AI_MAX_TOKENS = 262144
