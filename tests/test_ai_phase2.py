@@ -68,6 +68,35 @@ class Phase2Test(unittest.TestCase):
         self.assertEqual(ctx["coverage"]["url_template"], 1.0)
         self.assertEqual(tpl["value"][0]["name"], "a.example/user/{id}/profile")
 
+    def test_host_segment_aggregates_module_level_first_segment(self):
+        self.assertEqual(app._url_first_segment("/user/123/profile"), "user")
+        self.assertEqual(app._url_first_segment("/550e8400-e29b-41d4-a716-446655440000/x"), "{id}")
+        self.assertEqual(app._url_first_segment("/123/x"), "{id}")
+        self.assertEqual(app._url_first_segment("/"), "/")
+        now = int(time.time())
+        for i in range(10):
+            self.event("seg-user-%d" % i, now - 100 - i, url_path="/user/%d/profile" % i)
+        for i in range(3):
+            self.event("seg-order-%d" % i, now - 200 - i,
+                       url_path="/order/550e8400-e29b-41d4-a716-44665544000%d" % i)
+        for i in range(2):
+            self.event("seg-id-%d" % i, now - 300 - i, url_path="/%d/x" % (100 + i))
+        self.event("seg-root", now - 400, url_path="/")
+        self.conn.commit()
+        ctx = app._ai_context(self.conn, {"range": ["24h"]})
+        facts = {f["label"]: f for f in ctx["facts"]}
+        seg = facts["站点+首段路径 Top20（数字/UUID 归一）"]
+        self.assertEqual(seg["unique"], 4)
+        self.assertEqual(seg["coverage"], 1.0)
+        self.assertEqual(seg["other"], 0)
+        self.assertEqual(ctx["coverage"]["host_segment"], 1.0)
+        self.assertEqual(ctx["coverage_detail"]["host_segment"]["n"], 16)
+        names = {x["name"]: x["n"] for x in seg["value"]}
+        self.assertEqual(names["a.example/user"], 10)
+        self.assertEqual(names["a.example/order"], 3)
+        self.assertEqual(names["a.example/{id}"], 2)
+        self.assertEqual(names["a.example/"], 1)
+
     def test_baseline_requires_same_source_and_coverage(self):
         now = int(time.time())
         self.conn.execute("INSERT INTO settings(key,value,updated_at) VALUES('source_fingerprint','fp',?)", (now,))
@@ -154,6 +183,36 @@ class Phase2Test(unittest.TestCase):
         out = app._validate_report(report, facts)
         self.assertEqual(out["_validator"]["scope_limited"], 1)
         self.assertTrue(any("URL TopN 覆盖率" in c["text"] for c in out["caveats"]))
+
+    def test_host_segment_high_coverage_has_no_url_scope_caveat(self):
+        facts = [
+            {"id": "F01", "label": "站点+首段路径 Top20", "dimension": "host_segment",
+             "coverage": 0.75, "sample_size": 1000, "value": []},
+        ]
+        report = {
+            "summary": "模块级", "summary_evidence": ["F01"],
+            "findings": [{"title": "模块", "detail": "已展示模块", "kind": "fact",
+                          "evidence": "覆盖 75%", "evidence_ids": ["F01"]}],
+            "recommendations": [], "caveats": [],
+        }
+        out = app._validate_report(report, facts)
+        self.assertEqual(out["_validator"]["scope_limited"], 0)
+        self.assertFalse(any("URL TopN 覆盖率" in c["text"] for c in out["caveats"]))
+
+    def test_host_segment_claim_cannot_cover_all_urls(self):
+        facts = [
+            {"id": "F01", "label": "站点+首段路径 Top20", "dimension": "host_segment",
+             "coverage": 0.75, "sample_size": 1000, "value": []},
+        ]
+        report = {
+            "summary": "模块级", "summary_evidence": ["F01"],
+            "findings": [{"title": "模块", "detail": "这些模块覆盖全部 URL", "kind": "fact",
+                          "evidence": "覆盖 75%", "evidence_ids": ["F01"]}],
+            "recommendations": [], "caveats": [],
+        }
+        out = app._validate_report(report, facts)
+        self.assertEqual(out["_validator"]["scope_limited"], 1)
+        self.assertTrue(any("模块级聚合" in c["text"] for c in out["caveats"]))
 
 
 if __name__ == "__main__":

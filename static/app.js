@@ -1093,7 +1093,7 @@ function aiCoverageHTML(meta) {
   meta = meta || {};
   const detail = meta.coverage_detail || {};
   const cov = meta.coverage || {};
-  const order = [['attack_type', '类型'], ['host', '站点'], ['src_ip', '来源'], ['rule', '规则'], ['url', 'URL'], ['url_template', 'URL模板']];
+  const order = [['attack_type', '类型'], ['host', '站点'], ['host_segment', '站点+首段'], ['src_ip', '来源'], ['rule', '规则'], ['url', 'URL'], ['url_template', 'URL模板']];
   const items = order.map(([key, label]) => {
     const d = detail[key] || {};
     const pct = d.coverage != null ? d.coverage : cov[key];

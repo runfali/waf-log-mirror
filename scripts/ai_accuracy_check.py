@@ -153,7 +153,7 @@ def main():
     if facts_dir:
         facts_dir.mkdir(parents=True, exist_ok=True)
 
-    rows, build_ms, url_cov, fact_bytes, live_results = [], [], [], [], []
+    rows, build_ms, url_cov, seg_cov, fact_bytes, live_results = [], [], [], [], [], []
     cfg = None
     if args.live:
         cfg = app._ai_config(conn)
@@ -168,11 +168,14 @@ def main():
         facts = ctx.get("facts") or []
         detail = ctx.get("coverage_detail") or {}
         u = detail.get("url") or {}
+        s = detail.get("host_segment") or {}
         fbytes = len(json.dumps(facts, ensure_ascii=False).encode("utf-8"))
         build_ms.append(elapsed)
         fact_bytes.append(fbytes)
         if u.get("coverage") is not None:
             url_cov.append(float(u.get("coverage")))
+        if s.get("coverage") is not None:
+            seg_cov.append(float(s.get("coverage")))
         legacy_msgs = _legacy_messages(_legacy_context(ctx), args.focus)
         grounded_msgs = app._ai_messages(ctx, args.focus)
         row = {
@@ -180,7 +183,9 @@ def main():
             "events": (ctx.get("kpi") or {}).get("events"),
             "facts": len(facts), "fact_bytes": fbytes, "build_ms": round(elapsed, 2),
             "coverage": ctx.get("coverage") or {}, "coverage_detail": detail,
-            "url_raw_coverage": u.get("coverage"), "freshness": ctx.get("freshness") or {},
+            "url_raw_coverage": u.get("coverage"),
+            "host_segment_coverage": s.get("coverage"),
+            "freshness": ctx.get("freshness") or {},
             "prompt_chars": {"legacy": sum(len(m.get("content") or "") for m in legacy_msgs),
                               "grounded": sum(len(m.get("content") or "") for m in grounded_msgs)},
         }
@@ -239,12 +244,13 @@ def main():
         "summary": {
             "windows": len(rows), "build_ms": _summ(build_ms), "fact_bytes": _summ(fact_bytes),
             "url_raw_coverage": _summ(url_cov),
+            "host_segment_coverage": _summ(seg_cov),
             "prompt_chars_legacy": _summ([r["prompt_chars"]["legacy"] for r in rows]),
             "prompt_chars_grounded": _summ([r["prompt_chars"]["grounded"] for r in rows]),
             "legacy": live_summary(legacy_scores), "grounded": live_summary(grounded_scores),
             "live_errors": len([x for x in live_results if "error" in x]),
         },
-        "notes": ["URL 模板化属于 Phase 2；本报告只统计原始 URL 覆盖率。",
+        "notes": ["URL 事实包含原始、模板和站点+首段路径三层；本报告分别统计原始 URL 与站点+首段覆盖率。",
                   "事实包构建为只读查询；--live 只调用模型接口，不写 ai_reports。"],
     }
     text = json.dumps(report, ensure_ascii=False, indent=2)
