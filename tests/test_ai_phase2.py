@@ -86,6 +86,7 @@ class Phase2Test(unittest.TestCase):
         ctx = app._ai_context(self.conn, {"range": ["24h"]})
         facts = {f["label"]: f for f in ctx["facts"]}
         seg = facts["站点+首段路径 Top20（数字/UUID 归一）"]
+        self.assertIn("模块级", seg["note"])
         self.assertEqual(seg["unique"], 4)
         self.assertEqual(seg["coverage"], 1.0)
         self.assertEqual(seg["other"], 0)

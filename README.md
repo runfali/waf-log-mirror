@@ -8,7 +8,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 
 它不修改雷池数据库、不创建索引或角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
 
-**版本** v1.3.8 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
+**版本** v1.3.9 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
 
 > **非官方项目。** WAF Log Mirror 与北京长亭科技有限公司及其 SafeLine / 雷池团队没有隶属、合作、赞助、认证或背书关系。“SafeLine”“雷池”是其各自权利人的商标，本项目仅在说明兼容对象时使用。详见 [NOTICE.md](NOTICE.md) 与 [开源与法律声明](#开源与法律声明)。
 
