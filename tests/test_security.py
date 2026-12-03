@@ -166,6 +166,11 @@ class SourceCredentialTest(unittest.TestCase):
 
 
 class SyncCursorTest(unittest.TestCase):
+    def test_transient_ssh_errors_are_classified(self):
+        self.assertTrue(sync._is_transient_ssh(source.SourceError(
+            "没有返回 CSV 表头：kex_exchange_identification: Connection closed by remote host")))
+        self.assertFalse(sync._is_transient_ssh(source.SourceError("缺少时间字段")))
+
     def test_pull_batches_advances_state_to_target(self):
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
@@ -191,7 +196,7 @@ class SyncCursorTest(unittest.TestCase):
         self.assertEqual(rows, 1200)
         self.assertEqual(max_id, 1200)
         self.assertEqual(max_ts, 1700001200)
-        self.assertEqual(calls, [0, 500, 1000])
+        self.assertEqual(calls, [0, 1000])
         self.assertEqual(store.get_state(conn, "last_source_id"), "1200")
         progress = conn.execute("SELECT rows,max_source_id FROM sync_runs WHERE id=?", (run_id,)).fetchone()
         self.assertEqual(progress["rows"], 1200)

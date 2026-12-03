@@ -27,7 +27,7 @@ from store import (all_settings, connect, get_setting, get_state, init_db, prune
                    set_setting, set_state)
 
 EXPECTED_COLUMNS = len(source.OUTPUT_COLUMNS)
-BATCH_SIZE = 500
+BATCH_SIZE = 1000
 SYNC_STALE_SECONDS = 1800
 
 # COPY can legitimately carry a large payload or request body.  Python's csv
@@ -177,6 +177,15 @@ def _start_cursor(conn, cfg):
     return source.initial_cursor(cfg, days)
 
 
+def _is_transient_ssh(exc):
+    msg = str(exc).lower()
+    return any(part in msg for part in (
+        "kex_exchange_identification", "ssh_exchange_identification",
+        "connection closed", "connection reset", "connection timed out",
+        "banner exchange", "broken pipe",
+    ))
+
+
 def _pull_batches(conn, cfg, schema, cursor, target=None, max_batches=20, max_seconds=240, run_id=None):
     """Pull consecutive id ranges, committing state after every batch."""
     rows_total = 0
@@ -184,10 +193,16 @@ def _pull_batches(conn, cfg, schema, cursor, target=None, max_batches=20, max_se
     max_id = cursor
     started = time.time()
     batch_no = 0
+    transient_attempts = 0
     while batch_no < max_batches:
         try:
             rows, batch_ts, batch_id = pull(conn, cfg, schema, cursor)
-        except source.SourceError:
+            transient_attempts = 0
+        except source.SourceError as exc:
+            if _is_transient_ssh(exc) and transient_attempts < 4:
+                transient_attempts += 1
+                time.sleep(3 * transient_attempts)
+                continue
             # A SafeLine upgrade may change optional columns.  Re-probe once
             # and retry this batch; event_id upserts make the retry idempotent.
             probed = source.inspect(cfg)
@@ -223,6 +238,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Mirror SafeLine detect logs into local SQLite")
     parser.add_argument("--full-backfill", action="store_true",
                         help="read every basic.id from 0 up to a fixed capture watermark")
+    parser.add_argument("--resume", action="store_true",
+                        help="with --full-backfill, continue from sync_state.last_source_id")
     args = parser.parse_args(argv)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     lock = open(DATA_DIR / "sync.lock", "w")
@@ -272,7 +289,7 @@ def main(argv=None):
             schema = probed["schema"]
             _save_schema(conn, schema, probed.get("server_version", ""))
         if args.full_backfill:
-            cursor = 0
+            cursor = _start_cursor(conn, cfg) if args.resume else 0
             target = source.max_source_id(cfg)
             print("full backfill target=%s" % target, flush=True)
         else:
@@ -306,6 +323,16 @@ def main(argv=None):
         print("sync ok rows=%s max_ts=%s cursor=%s source=%s" % (rows, max_ts, max_id, current_fp), flush=True)
         return 0
     except Exception as exc:
+        try:
+            max_id = max(max_id, _int(get_state(conn, "last_source_id", "0")))
+            if run_id is not None:
+                progress = conn.execute(
+                    "SELECT rows FROM sync_runs WHERE id=?", (run_id,)
+                ).fetchone()
+                if progress:
+                    rows = max(rows, progress["rows"] or 0)
+        except Exception:
+            pass
         conn.rollback()
         msg = str(exc)[:1800]
         if run_id is not None:

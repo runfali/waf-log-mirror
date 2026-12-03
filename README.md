@@ -83,8 +83,8 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 | 只读事务 | 每个 psql 会话执行 `SET default_transaction_read_only=on`；任何写语句会被 PostgreSQL 拒绝 |
 | 只发查询 | 只发送 `COPY (SELECT ...)`；不建表、不建索引、不创建角色、不改 WAF/nginx 配置 |
 | 超时保护 | `statement_timeout` 默认 120 秒（可配）；`lock_timeout` 5 秒；空闲事务超时 |
-| 减少排序压力 | 只用主键 keyset：`WHERE b.id > :cursor ORDER BY b.id LIMIT 500`，走 `mgt_detect_log_basic_pkey`，不在生成库上做大排序 |
-| 增量游标 | 以 `basic.id` 为水位，每批最多 500 行；整批写入本地 SQLite 后才推进 `last_source_id`，失败/被杀不会跳数据 |
+| 减少排序压力 | 只用主键 keyset：`WHERE b.id > :cursor ORDER BY b.id LIMIT 1000`，走 `mgt_detect_log_basic_pkey`，不在生成库上做大排序 |
+| 增量游标 | 以 `basic.id` 为水位，每批最多 1000 行；整批写入本地 SQLite 后才推进 `last_source_id`，失败/被杀不会跳数据 |
 | 初始回溯 | 首次同步默认只取最近 30 天；需要全部历史时显式执行 `sync.py --full-backfill` |
 
 > 只读事务约束的是 SQL 会话，不会自动降低数据库账号本身的权限。生产环境仍建议给工作台一个仅有 `CONNECT`、`USAGE` 和两张日志表 `SELECT` 权限的数据库角色；`ssh_docker` 方式通过 SSH + Docker 进入容器，SSH 账号的权限也需要单独收紧。
@@ -118,8 +118,8 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 ```
 
 - **同步**：`sync.py` 通过 SSH 到雷池主机，执行 `docker exec safeline-pg psql`（或配置的 psql 方式）；会话先设只读，再发一条 `COPY (SELECT ...)`。
-- **增量**：以 `mgt_detect_log_basic.id` 为 keyset 游标，按 `id > last_source_id` 升序取批；每批 500 行，整批 upsert 成功后才写 `last_source_id`，可捕获 `created_at` 很旧的晚到插入。
-- **全量回填**：首次安装或升级后执行 `python3 sync.py --full-backfill`，从 `id=0` 读到启动时固定的 `max(id)` 水位；可重复执行，`event_id` upsert 保证幂等。
+- **增量**：以 `mgt_detect_log_basic.id` 为 keyset 游标，按 `id > last_source_id` 升序取批；每批 1000 行，整批 upsert 成功后才写 `last_source_id`，可捕获 `created_at` 很旧的晚到插入；SSH 复用 ControlMaster，瞬时连接错误自动退避重试。
+- **全量回填**：首次安装或升级后执行 `python3 sync.py --full-backfill`，从 `id=0` 读到启动时固定的 `max(id)` 水位；中断后用同命令加 `--resume` 从 `last_source_id` 续跑；`event_id` upsert 保证幂等。
 - **本地镜像**：SQLite WAL，默认 `/var/lib/waf-log-mirror/waf-log-mirror.db`；页面查询只读 SQLite，设置、密码与 AI 报告写本地库。`EVENT_RETENTION_DAYS` 默认 0（不自动清理），全量镜像请自行规划磁盘和备份。
 - **切换数据源**：二次确认后在 `sync.lock` 保护下清空 `events` / `sync_state` / `sync_runs` / `ai_reports`，用 `secure_delete` + `VACUUM` 覆写旧页，再重新全量同步。
 
@@ -223,6 +223,9 @@ systemctl start waf-log-mirror-sync.service
 
 # 全量回填（从 id=0 到启动时水位；只读 WAF，可重复执行）
 sudo -u waf-log-mirror python3 /opt/waf-log-mirror/sync.py --full-backfill
+
+# 中断后续跑（从 sync_state.last_source_id 继续）
+sudo -u waf-log-mirror python3 /opt/waf-log-mirror/sync.py --full-backfill --resume
 ```
 
 备份本地镜像（不备份生产）：

@@ -426,6 +426,24 @@ def _ssh_command(source: dict, remote_command: str) -> list:
         "-o", "LogLevel=ERROR",
         "-o", "StrictHostKeyChecking=" + policy,
     ]
+    if os.name != "nt":
+        # Batch sync opens one psql per 1000 rows.  Reuse a single SSH
+        # transport so the WAF host does not see a new handshake per batch.
+        try:
+            control_dir = config.DATA_DIR / "ssh-control"
+            control_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(control_dir, 0o700)
+        except OSError:
+            control_dir = None
+        if control_dir is not None:
+            token = hashlib.sha256(("%s@%s:%s" % (
+                source.get("ssh_user", "root"), source.get("ssh_host", ""),
+                source.get("ssh_port", 22))).encode("utf-8")).hexdigest()[:16]
+            args += [
+                "-o", "ControlMaster=auto",
+                "-o", "ControlPath=" + str(control_dir / (token + ".sock")),
+                "-o", "ControlPersist=120",
+            ]
     if source.get("auth") == "password":
         args += [
             "-o", "BatchMode=no",
