@@ -33,6 +33,7 @@ import config  # noqa: E402
 import crypto  # noqa: E402
 import source  # noqa: E402
 import store  # noqa: E402
+import sync  # noqa: E402
 
 
 class CryptoTest(unittest.TestCase):
@@ -97,10 +98,53 @@ class SourceCredentialTest(unittest.TestCase):
         })
         self.assertTrue(any("私钥" in e for e in errors))
 
-    def test_url_path_has_a_bounded_select_expression(self):
-        sql = source.select_sql({"columns": {"basic": {"created_at": {}, "url_path": {}}}, "tables": {}}, 0)
-        self.assertIn("url_path", sql)
-        self.assertIn("8192", sql)
+    def test_select_sql_uses_id_cursor_and_raw_rows(self):
+        schema = {
+            "columns": {
+                "basic": {"id": {}, "created_at": {}, "url_path": {}},
+                "detail": {"event_id": {}, "req_body": {}},
+            },
+            "tables": {"basic": True, "detail": True},
+        }
+        sql = source.select_sql(schema, 123, 50)
+        self.assertIn("b.id > 123", sql)
+        self.assertIn("ORDER BY b.id LIMIT 50", sql)
+        self.assertIn("b.id AS source_id", sql)
+        self.assertIn("row_to_json(b)::text AS basic_json", sql)
+        self.assertIn("row_to_json(d)::text AS detail_json", sql)
+        self.assertNotIn("left(", sql)
+
+    def test_select_sql_requires_id(self):
+        with self.assertRaises(source.SourceError):
+            source.select_sql({"columns": {"basic": {"created_at": {}}}, "tables": {}}, 0)
+
+    def test_sync_row_parses_raw_json(self):
+        values = [
+            "42", "evt-1", "1700000000", "example.com", "1.2.3.4", "CN", "GD", "SZ",
+            "ASN", "0", "3", "1", "r-1", "policy", "/a", "ja4", "GET", "200", "q=1",
+            "payload", "req", "req-header", "loc", "decode", "rsp-header", "rsp",
+            '{"id":42}', '{"event_id":"evt-1"}',
+        ]
+        row = sync._row(values)
+        self.assertEqual(row[0], 42)
+        self.assertEqual(row[1], "evt-1")
+        self.assertEqual(row[2], 1700000000)
+        self.assertEqual(row[26], '{"id":42}')
+        self.assertEqual(row[27], '{"event_id":"evt-1"}')
+        missing = sync._row(values[:26] + ["", ""])
+        self.assertIsNone(missing[26])
+        self.assertIsNone(missing[27])
+
+    def test_init_db_adds_raw_columns_and_source_id_index(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        store.init_db(conn)
+        event_cols = {r["name"] for r in conn.execute("PRAGMA table_info(events)")}
+        run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sync_runs)")}
+        indexes = {r["name"] for r in conn.execute("PRAGMA index_list(events)")}
+        self.assertTrue({"source_id", "basic_json", "detail_json"} <= event_cols)
+        self.assertIn("max_source_id", run_cols)
+        self.assertIn("idx_events_source_id", indexes)
 
     def test_prune_key_files_keeps_referenced_key(self):
         folder = Path(config.DATA_DIR) / "ssh-keys"
@@ -119,6 +163,40 @@ class SourceCredentialTest(unittest.TestCase):
         self.assertFalse(orphan.exists())
         self.assertFalse(tmp.exists())
         self.assertTrue(note.exists())
+
+
+class SyncCursorTest(unittest.TestCase):
+    def test_pull_batches_advances_state_to_target(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        store.init_db(conn)
+        run_id = conn.execute(
+            "INSERT INTO sync_runs(started_at,status) VALUES(?, 'running')", (1,)
+        ).lastrowid
+        calls = []
+
+        def fake_pull(conn, cfg, schema, cursor):
+            calls.append(cursor)
+            rows = min(sync.BATCH_SIZE, 1200 - cursor)
+            new_cursor = cursor + rows
+            return rows, 1700000000 + new_cursor, new_cursor
+
+        original = sync.pull
+        sync.pull = fake_pull
+        try:
+            rows, max_ts, max_id, _ = sync._pull_batches(
+                conn, {}, {"columns": {}}, 0, target=1200, max_batches=20, run_id=run_id)
+        finally:
+            sync.pull = original
+        self.assertEqual(rows, 1200)
+        self.assertEqual(max_id, 1200)
+        self.assertEqual(max_ts, 1700001200)
+        self.assertEqual(calls, [0, 500, 1000])
+        self.assertEqual(store.get_state(conn, "last_source_id"), "1200")
+        progress = conn.execute("SELECT rows,max_source_id FROM sync_runs WHERE id=?", (run_id,)).fetchone()
+        self.assertEqual(progress["rows"], 1200)
+        self.assertEqual(progress["max_source_id"], 1200)
+        conn.close()
 
 
 class HttpPolicyTest(unittest.TestCase):

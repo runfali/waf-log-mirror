@@ -698,13 +698,15 @@ function renderDetail(e) {
   <div class="detail-section"><h3>请求头</h3><details class="raw"><summary>展开原始请求头（${fmtNum((header || '').length)} 字符）</summary><pre class="code">${header ? esc(header) : '无记录'}</pre></details></div>
   ${copyBlock('rspheader', '响应头', e.rsp_header)}
   ${copyBlock('rspbody', '响应体', e.rsp_body)}
+  ${copyBlock('basicjson', '原始 basic 行 JSON', e.basic_json)}
+  ${copyBlock('detailjson', '原始 detail 行 JSON', e.detail_json)}
   <div class="detail-section"><h3>定位与解码</h3><div class="detail-grid">
     ${detailItem('命中位置', e.location)}
     ${detailItem('解码路径', e.decode_path)}
     ${detailItem('Event ID', e.event_id, true)}
     ${detailItem('记录时间戳', e.created_at, true)}
   </div></div>
-  <div class="note-box">该记录来自本地只读镜像。请求体与请求头可能包含业务敏感信息，导出或转发前请脱敏。</div>`;
+  <div class="note-box">该记录来自本地只读镜像，原始 basic / detail 行 JSON 已保存；即使生产端后续删除日志，镜像副本也不会随之消失。请求体与请求头可能包含业务敏感信息，导出或转发前请脱敏。</div>`;
 }
 
 /* ---------------- settings ---------------- */
@@ -1360,7 +1362,7 @@ async function renderDiagnostics() {
   const warnings = data.warnings || [];
   const runs = (sync.runs || []).map(run => {
     const cls = run.status === 'success' ? 'ok' : run.status === 'error' ? 'err' : 'warn';
-    return '<tr><td class="mono">' + esc(fmtFull(run.finished_at || run.started_at)) + '</td><td><span class="status-pill ' + cls + '">' + esc(run.status || '—') + '</span></td><td>' + fmtNum(run.rows || 0) + '</td><td class="mono">' + esc(run.max_ts ? fmtFull(run.max_ts) : '—') + '</td><td class="diag-error" title="' + esc(run.error || '') + '">' + esc((run.error || '').slice(0, 120)) + '</td></tr>';
+    return '<tr><td class="mono">' + esc(fmtFull(run.finished_at || run.started_at)) + '</td><td><span class="status-pill ' + cls + '">' + esc(run.status || '—') + '</span></td><td>' + fmtNum(run.rows || 0) + '</td><td class="mono">' + esc(run.max_source_id == null ? '—' : run.max_source_id) + '</td><td class="mono">' + esc(run.max_ts ? fmtFull(run.max_ts) : '—') + '</td><td class="diag-error" title="' + esc(run.error || '') + '">' + esc((run.error || '').slice(0, 120)) + '</td></tr>';
   }).join('');
   const types = (local.types || []).slice(0, 12).map(t => '<span class="chip">' + esc(t.name) + ' · ' + fmtNum(t.n) + '</span>').join('');
   const actions = (local.actions || []).map(a => '<span class="chip">' + esc(a.name) + ' · ' + fmtNum(a.n) + '</span>').join('');
@@ -1377,7 +1379,7 @@ async function renderDiagnostics() {
       '<section class="panel"><div class="panel-head"><div><h2>本地镜像</h2><p>SQLite 只读镜像，不接触生产库</p></div></div><div class="panel-body"><div class="meta-list">' +
         diagSourceRow('事件数', fmtNum(local.events || 0)) + diagSourceRow('数据区间', (local.min_ts ? fmtFull(local.min_ts) : '—') + ' 至 ' + (local.max_ts ? fmtFull(local.max_ts) : '—')) + diagSourceRow('最新事件', local.lag_seconds == null ? '等待同步' : fmtLag(local.lag_seconds)) + diagSourceRow('响应头覆盖', fmtNum(local.rsp_header_rows || 0) + ' 条 · ' + fmtPct(local.rsp_header_pct || 0)) + diagSourceRow('响应体覆盖', fmtNum(local.rsp_body_rows || 0) + ' 条 · ' + fmtPct(local.rsp_body_pct || 0)) + diagSourceRow('本地数据库', fmtBytes(local.db_bytes || 0), true) +
       '</div><div class="chip-row">' + (types || '<span class="muted">暂无类型</span>') + '</div><div class="chip-row">' + (actions || '') + '</div></div></section>' +
-      '<section class="panel"><div class="panel-head"><div><h2>同步历史</h2><p>最近 12 次 · 失败会保留错误</p></div></div><div class="panel-body tight"><div class="table-scroll"><table class="logs diag-table"><thead><tr><th>时间</th><th>状态</th><th>行数</th><th>水位</th><th>错误</th></tr></thead><tbody>' + (runs || '<tr><td colspan="5" class="muted">暂无同步记录</td></tr>') + '</tbody></table></div></div></section>' +
+      '<section class="panel"><div class="panel-head"><div><h2>同步历史</h2><p>最近 12 次 · 失败会保留错误</p></div></div><div class="panel-body tight"><div class="table-scroll"><table class="logs diag-table"><thead><tr><th>时间</th><th>状态</th><th>行数</th><th>游标</th><th>水位</th><th>错误</th></tr></thead><tbody>' + (runs || '<tr><td colspan="6" class="muted">暂无同步记录</td></tr>') + '</tbody></table></div></div></section>' +
     '</div>' +
     '<div class="note-box">工作台通过 SSH 进入 WAF 主机，以 <b>default_transaction_read_only=on</b> 会话执行 <b>COPY (SELECT …)</b>。它不会创建角色、索引、表或修改任何配置；生产数据库密码不会保存在工作台。</div>' +
   '</div>';

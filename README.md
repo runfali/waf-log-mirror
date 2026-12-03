@@ -8,7 +8,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 
 它不修改雷池数据库、不创建索引或角色、不改 WAF 配置；同步会话强制只读，只发送 `COPY (SELECT ...)`。
 
-**版本** v1.3.10 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
+**版本** v1.4.0 · **许可证** MIT · **运行环境** Linux + Python 3.9+ · **第三方 Python 依赖** 无
 
 > **非官方项目。** WAF Log Mirror 与北京长亭科技有限公司及其 SafeLine / 雷池团队没有隶属、合作、赞助、认证或背书关系。“SafeLine”“雷池”是其各自权利人的商标，本项目仅在说明兼容对象时使用。详见 [NOTICE.md](NOTICE.md) 与 [开源与法律声明](#开源与法律声明)。
 
@@ -65,7 +65,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 - **可配置数据源**：设置页填写 SSH / Docker / psql / 数据库参数，保存即生效；支持 SSH + Docker（雷池默认）、SSH + 主机 psql、本机 psql 三种方式。
 - **只读优先**：每个 psql 会话先执行 `SET default_transaction_read_only=on`、`statement_timeout`、`lock_timeout`；不发送任何写语句。
 - **schema 自适应**：探测 `mgt_detect_log_basic` / `mgt_detect_log_detail`；必需列缺失时拒绝连接，可选列缺失时自动填空。
-- **完整请求上下文**：URL、方法、状态码、命中内容、请求体、请求头、响应头、响应体、位置与解码路径；详情抽屉按 `event_id` 查询。
+- **字段级完整上下文**：URL、方法、状态码、命中内容、请求体、请求头、响应头、响应体、位置与解码路径；详情抽屉同时展示原始 `basic` / `detail` 行 JSON，不再按列截断。`event_id` 仍是页面关联键。
 - **总览与检索**：KPI、小时/天趋势、攻击类型、站点与来源 Top、时间范围、站点/类型/风险/处置/来源/关键词筛选、分页与 CSV 导出。
 - **规则与情报**：规则命中 Top 100，每页 20 条；服务端只查前 100，避免大表全量排序。
 - **AI 研判（可选）**：兼容任意 OpenAI `chat/completions` 接口；只发送聚合统计，不发送请求体/头/payload；输出需人工复核。
@@ -83,9 +83,9 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 | 只读事务 | 每个 psql 会话执行 `SET default_transaction_read_only=on`；任何写语句会被 PostgreSQL 拒绝 |
 | 只发查询 | 只发送 `COPY (SELECT ...)`；不建表、不建索引、不创建角色、不改 WAF/nginx 配置 |
 | 超时保护 | `statement_timeout` 默认 120 秒（可配）；`lock_timeout` 5 秒；空闲事务超时 |
-| 减少排序压力 | 同步 SQL 不带 `ORDER BY`，避免在生成库上做大排序 |
-| 增量窗口 | 以 `created_at`（缺失时回退 `timestamp`）为水位，每次回退 1 小时重叠，按 `event_id` upsert |
-| 初始回溯 | 默认 30 天，可在设置页调整；后续只走增量 |
+| 减少排序压力 | 只用主键 keyset：`WHERE b.id > :cursor ORDER BY b.id LIMIT 500`，走 `mgt_detect_log_basic_pkey`，不在生成库上做大排序 |
+| 增量游标 | 以 `basic.id` 为水位，每批最多 500 行；整批写入本地 SQLite 后才推进 `last_source_id`，失败/被杀不会跳数据 |
+| 初始回溯 | 首次同步默认只取最近 30 天；需要全部历史时显式执行 `sync.py --full-backfill` |
 
 > 只读事务约束的是 SQL 会话，不会自动降低数据库账号本身的权限。生产环境仍建议给工作台一个仅有 `CONNECT`、`USAGE` 和两张日志表 `SELECT` 权限的数据库角色；`ssh_docker` 方式通过 SSH + Docker 进入容器，SSH 账号的权限也需要单独收紧。
 
@@ -95,7 +95,7 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 - **凭据**：`SECRET_KEY` 只存在 `/etc/waf-log-mirror.env`（0600/0640）；SSH 密码、粘贴的私钥内容和 AI API Key 都用 `SECRET_KEY` 派生密钥做认证加密后入库，页面只回显“已保存”。工作台不保存数据库密码。
 - **登录与会话**：PBKDF2-SHA256（260,000 次）+ 随机会话 Cookie；会话内含独立 CSRF token，所有写接口要求 `X-CSRF-Token` 与 `application/json`；登录失败限流；改密或退出后旧会话立即失效。
 - **网络**：默认只监听 `0.0.0.0:18081`，但仅允许 `ALLOW_CIDRS` 内的来源；公网访问请放在反向代理/内网网关之后，并终止 TLS。TLS 由反向代理终止时设置 `COOKIE_SECURE=1`，会话 Cookie 才会带 `Secure`，并返回 HSTS（`max-age=31536000`）。
-- **敏感数据**：CSV 含 `payload` / `req_body` / `req_header` / `rsp_body` 等字段，按敏感数据管理；请求体 16 KB、响应体 16 KB、请求/响应头 4 KB、payload 8 KB、URL path 8 KB、query/location 4/2 KB 截断。导出时会对以 `= + - @` 开头的单元格做公式转义，避免在 Excel 中执行。
+- **敏感数据**：CSV 含 `payload` / `req_body` / `req_header` / `rsp_body` 等字段，按敏感数据管理；同步不再按列截断，原始 `basic` / `detail` 行 JSON 也保存在本地，磁盘占用会明显高于旧版。导出时仍会对以 `= + - @` 开头的单元格做公式转义，避免在 Excel 中执行。
 - **凭据文件**：粘贴私钥会物化为数据目录下 `ssh-keys/<sha256>.key`（目录 0700、文件 0600）；保存新凭据后会清理不再引用的旧 key 文件，备份本地镜像时不要把 `ssh-keys/` 或 `ssh-askpass.sh` 一并打包。
 
 ## 架构
@@ -118,8 +118,9 @@ WAF Log Mirror 是一个面向 [SafeLine / 雷池 WAF](https://github.com/chaiti
 ```
 
 - **同步**：`sync.py` 通过 SSH 到雷池主机，执行 `docker exec safeline-pg psql`（或配置的 psql 方式）；会话先设只读，再发一条 `COPY (SELECT ...)`。
-- **增量**：以 `created_at`（缺失时回退 `timestamp`）为水位，每次回退 1 小时重叠窗口，按 `event_id` upsert，避免边界漏数。
-- **本地镜像**：SQLite WAL，默认 `/var/lib/waf-log-mirror/waf-log-mirror.db`；页面查询只读 SQLite，设置、密码与 AI 报告写本地库。事件默认保留 90 天，由 `EVENT_RETENTION_DAYS` 控制。
+- **增量**：以 `mgt_detect_log_basic.id` 为 keyset 游标，按 `id > last_source_id` 升序取批；每批 500 行，整批 upsert 成功后才写 `last_source_id`，可捕获 `created_at` 很旧的晚到插入。
+- **全量回填**：首次安装或升级后执行 `python3 sync.py --full-backfill`，从 `id=0` 读到启动时固定的 `max(id)` 水位；可重复执行，`event_id` upsert 保证幂等。
+- **本地镜像**：SQLite WAL，默认 `/var/lib/waf-log-mirror/waf-log-mirror.db`；页面查询只读 SQLite，设置、密码与 AI 报告写本地库。`EVENT_RETENTION_DAYS` 默认 0（不自动清理），全量镜像请自行规划磁盘和备份。
 - **切换数据源**：二次确认后在 `sync.lock` 保护下清空 `events` / `sync_state` / `sync_runs` / `ai_reports`，用 `secure_delete` + `VACUUM` 覆写旧页，再重新全量同步。
 
 ## 快速开始
@@ -154,7 +155,7 @@ bash deploy/install.sh
 | `AI_ALLOW_PRIVATE_NETWORKS` | 0 | 允许模型地址指向回环/私网；默认拒绝，避免 SSRF 与 Key 外送 |
 | `AI_TIMEOUT_SECONDS` | 120 | AI 请求超时默认值；设置页可覆盖（5–1800 秒） |
 | `AI_GROUNDED_MODE` | 1 | 有据模式：事实包 + F 编号 + 服务端校验；设为 0 回退旧提示词 |
-| `EVENT_RETENTION_DAYS` | 90 | 本地事件保留天数；0 表示不自动清理 |
+| `EVENT_RETENTION_DAYS` | 0 | 本地事件保留天数；0 表示不自动清理 |
 | `SSH_HOST_KEY_CHECKING` | yes | SSH 主机密钥策略；首次接入请先预置 `known_hosts` |
 
 脚本会创建 `waf-log-mirror` 系统账号、安装代码与 systemd 单元、生成登录凭据、启动 API、执行首次同步（若配置了 `WAF_HOST`），并启用 5 分钟 timer。重复执行会更新代码，保留现有 env、本地镜像和密码；升级前建议先备份。
@@ -188,7 +189,7 @@ bash deploy/install.sh
 - **数据库密码不由工作台保存**；`ssh_psql` / `local_psql` 请通过 `.pgpass`、peer/trust 或受限数据库角色解决认证。
 - **切换数据源**必须二次确认；后端在 `sync.lock` 保护下清空本地镜像，并用 `secure_delete` + `VACUUM` 覆写旧页，避免旧请求内容残留。
 - **只读会话**的 `statement_timeout` 默认 120 秒，可在页面调整；`lock_timeout` 固定 5 秒，避免阻塞生产。
-- **首次回溯**默认 30 天，可在页面调整；后续走增量。
+- **首次回溯**默认 30 天，可在页面调整；需要完整历史时在镜像机执行 `python3 sync.py --full-backfill`。后续定时任务只走 `basic.id` 增量。
 
 ## AI 研判（可选）
 
@@ -219,6 +220,9 @@ curl -fsS http://127.0.0.1:18081/healthz
 
 # 手动同步
 systemctl start waf-log-mirror-sync.service
+
+# 全量回填（从 id=0 到启动时水位；只读 WAF，可重复执行）
+sudo -u waf-log-mirror python3 /opt/waf-log-mirror/sync.py --full-backfill
 ```
 
 备份本地镜像（不备份生产）：

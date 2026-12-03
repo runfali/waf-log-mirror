@@ -34,11 +34,11 @@ DETAIL_TABLE = "mgt_detect_log_detail"
 
 # Output order is part of the CSV contract shared with sync.py.
 OUTPUT_COLUMNS = (
-    "event_id", "created_at", "host", "src_ip", "country", "province", "city",
+    "source_id", "event_id", "created_at", "host", "src_ip", "country", "province", "city",
     "asn_org", "attack_type", "risk_level", "action", "rule_id", "policy_name",
     "url_path", "ja4_fingerprint", "method", "status_code", "query_string",
     "payload", "req_body", "req_header", "location", "decode_path",
-    "rsp_header", "rsp_body",
+    "rsp_header", "rsp_body", "basic_json", "detail_json",
 )
 
 TEXT_COLUMNS = {
@@ -61,32 +61,6 @@ OPTIONAL_BASIC = {
 OPTIONAL_DETAIL = {
     "method", "status_code", "query_string", "payload", "req_body",
     "req_header", "location", "decode_path", "rsp_header", "rsp_body",
-}
-
-TEXT_LIMITS = {
-    # Keep the URL path large enough that a long but legitimate request URL is
-    # not silently cut before it reaches SQLite.  Short identity fields are
-    # bounded as well so a broken upstream row cannot dominate the mirror.
-    "event_id": 512,
-    "host": 1024,
-    "src_ip": 256,
-    "country": 128,
-    "province": 128,
-    "city": 128,
-    "asn_org": 1024,
-    "rule_id": 512,
-    "policy_name": 1024,
-    "url_path": 8192,
-    "ja4_fingerprint": 256,
-    "method": 32,
-    "req_header": 4096,
-    "rsp_header": 4096,
-    "req_body": 16384,
-    "rsp_body": 16384,
-    "payload": 8192,
-    "query_string": 4096,
-    "location": 2048,
-    "decode_path": 2048,
 }
 
 SOURCE_KEYS = (
@@ -478,6 +452,8 @@ def _source_env(source: dict) -> dict:
     env["HOME"] = os.fspath(config.BASE_DIR)
     env["LC_ALL"] = "C"
     env["LANG"] = "C"
+    env["PGTZ"] = "UTC"
+    env["PGCLIENTENCODING"] = "UTF8"
     if source.get("auth") == "password":
         env["SSH_ASKPASS"] = _askpass_path()
         env["SSH_ASKPASS_REQUIRE"] = "force"
@@ -663,18 +639,16 @@ def _column_expr(alias: str, col: str, available: dict) -> str:
     if col not in available:
         return "''" if col in TEXT_COLUMNS else "0"
     if col in TEXT_COLUMNS:
-        expr = "COALESCE(%s.%s, '')" % (alias, col)
-        limit = TEXT_LIMITS.get(col)
-        if limit:
-            expr = "left(%s, %d)" % (expr, limit)
-        return expr
+        return "COALESCE(%s.%s, '')" % (alias, col)
     return "COALESCE(%s.%s, 0)" % (alias, col)
 
 
-def select_sql(schema: dict, start_ts: int) -> str:
+def select_sql(schema: dict, cursor: int = 0, batch_rows: int = 500) -> str:
     basic = schema.get("columns", {}).get("basic", {})
     detail = schema.get("columns", {}).get("detail", {})
     has_detail = bool(schema.get("tables", {}).get("detail")) and bool(detail)
+    if "id" not in basic:
+        raise SourceError("基本表缺少 id，无法使用 id 游标同步")
     if "created_at" in basic:
         created_expr = "COALESCE(b.created_at, 0)"
     elif "timestamp" in basic:
@@ -683,7 +657,16 @@ def select_sql(schema: dict, start_ts: int) -> str:
         raise SourceError("缺少时间字段，无法同步")
     selected = []
     for col in OUTPUT_COLUMNS:
-        if col == "created_at":
+        if col == "source_id":
+            selected.append("b.id AS source_id")
+        elif col == "basic_json":
+            selected.append("row_to_json(b)::text AS basic_json")
+        elif col == "detail_json":
+            if has_detail:
+                selected.append("row_to_json(d)::text AS detail_json")
+            else:
+                selected.append("NULL::text AS detail_json")
+        elif col == "created_at":
             selected.append("%s AS created_at" % created_expr)
         elif col in DETAIL_COLUMNS:
             if has_detail:
@@ -693,17 +676,17 @@ def select_sql(schema: dict, start_ts: int) -> str:
         else:
             selected.append(_column_expr("b", col, basic) + " AS " + col)
     join = " LEFT JOIN %s d ON d.event_id = b.event_id" % DETAIL_TABLE if has_detail else ""
-    where = "%s >= %d AND %s > 0 AND %s < 4102444800" % (
-        created_expr, int(start_ts), created_expr, created_expr,
-    )
-    return "COPY (SELECT %s FROM %s b%s WHERE %s) TO STDOUT WITH CSV HEADER" % (
-        ", ".join(selected), BASIC_TABLE, join, where,
+    cursor = max(0, int(cursor or 0))
+    batch_rows = max(1, min(int(batch_rows or 500), 10000))
+    where = "b.id > %d" % cursor
+    return "COPY (SELECT %s FROM %s b%s WHERE %s ORDER BY b.id LIMIT %d) TO STDOUT WITH CSV HEADER" % (
+        ", ".join(selected), BASIC_TABLE, join, where, batch_rows,
     )
 
 
-def stream(source: dict, schema: dict, start_ts: int):
+def stream(source: dict, schema: dict, cursor: int = 0, batch_rows: int = 500):
     """Start a single read-only COPY stream and return (proc, wait_seconds)."""
-    argv, env = build_command(source, select_sql(schema, start_ts), inspect=False)
+    argv, env = build_command(source, select_sql(schema, cursor, batch_rows), inspect=False)
     wait = _int(source.get("timeout", 120), 120) + 30
     try:
         proc = subprocess.Popen(
@@ -715,6 +698,25 @@ def stream(source: dict, schema: dict, start_ts: int):
     except Exception as exc:
         raise SourceError("无法启动同步进程：%s" % exc)
     return proc, wait
+
+
+def max_source_id(source: dict) -> int:
+    """Read the current maximum basic.id; the session stays read-only."""
+    out = _run(source, "SELECT COALESCE(max(id), 0) FROM %s" % BASIC_TABLE,
+               inspect=True, timeout=30)
+    return _int((out or "").strip(), 0)
+
+
+def initial_cursor(source: dict, initial_days: int) -> int:
+    """First id inside the configured initial window, or the current max."""
+    days = max(0, _int(initial_days, 0))
+    if not days:
+        return 0
+    cutoff = max(0, int(time.time()) - days * 86400)
+    out = _run(source, "SELECT COALESCE(min(id), 0) FROM %s WHERE created_at >= %d" %
+               (BASIC_TABLE, cutoff), inspect=True, timeout=30)
+    cursor = _int((out or "").strip(), 0)
+    return cursor if cursor > 0 else max_source_id(source)
 
 
 def probe_saved(conn) -> dict:
@@ -729,7 +731,8 @@ __all__ = [
     "MODES", "AUTHS", "OUTPUT_COLUMNS", "SOURCE_KEYS", "SourceError",
     "default_source", "from_settings", "to_settings", "seed_settings",
     "configured", "label", "fingerprint", "validate", "public", "inspect",
-    "select_sql", "build_command", "stream", "probe_saved", "prune_key_files",
+    "select_sql", "build_command", "stream", "max_source_id", "initial_cursor",
+    "probe_saved", "prune_key_files",
 ]
 
 

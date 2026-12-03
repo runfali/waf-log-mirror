@@ -20,7 +20,7 @@ def _load_env_file() -> None:
 
 _load_env_file()
 
-APP_VERSION = "1.3.10"
+APP_VERSION = "1.4.0"
 AI_TIMEOUT_SECONDS = int(os.environ.get("AI_TIMEOUT_SECONDS", "120"))
 AI_DEFAULT_MAX_TOKENS = 16384
 AI_MAX_TOKENS = 262144
@@ -37,8 +37,8 @@ COOKIE_SECURE = (os.environ.get("COOKIE_SECURE", "0").strip().lower() in ("1", "
 AI_ALLOWED_HOSTS = [x.strip().lower() for x in os.environ.get("AI_ALLOWED_HOSTS", "").split(",") if x.strip()]
 # 允许模型地址指向回环/私网。默认关闭，避免把已保存的 Key 发给内网任意地址。
 AI_ALLOW_PRIVATE_NETWORKS = (os.environ.get("AI_ALLOW_PRIVATE_NETWORKS", "0").strip().lower() in ("1", "true", "yes", "on"))
-# 本地镜像事件保留天数；0 表示不自动清理。
-EVENT_RETENTION_DAYS = int(os.environ.get("EVENT_RETENTION_DAYS", "90"))
+# 本地镜像事件保留天数；0 表示不自动清理。全量镜像默认长期保留。
+EVENT_RETENTION_DAYS = int(os.environ.get("EVENT_RETENTION_DAYS", "0"))
 # SSH 主机密钥策略。默认 yes；首次接入新主机时可由运维预置 known_hosts。
 SSH_HOST_KEY_CHECKING = os.environ.get("SSH_HOST_KEY_CHECKING", "yes").strip().lower()
 

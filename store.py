@@ -7,12 +7,14 @@ from config import DATA_DIR, DB_PATH
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
     event_id TEXT PRIMARY KEY,
+    source_id INTEGER,
     created_at INTEGER NOT NULL,
     host TEXT, src_ip TEXT, country TEXT, province TEXT, city TEXT, asn_org TEXT,
     attack_type INTEGER, risk_level INTEGER, action INTEGER, rule_id TEXT,
     policy_name TEXT, url_path TEXT, ja4_fingerprint TEXT, method TEXT,
     status_code INTEGER, query_string TEXT, payload TEXT, req_body TEXT,
-    req_header TEXT, rsp_header TEXT, rsp_body TEXT, location TEXT, decode_path TEXT
+    req_header TEXT, rsp_header TEXT, rsp_body TEXT, location TEXT, decode_path TEXT,
+    basic_json TEXT, detail_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_host ON events(host);
@@ -29,6 +31,7 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     status TEXT NOT NULL,
     rows INTEGER NOT NULL DEFAULT 0,
     max_ts INTEGER,
+    max_source_id INTEGER,
     source_fp TEXT,
     error TEXT
 );
@@ -68,7 +71,12 @@ def init_db(conn: sqlite3.Connection) -> None:
     # 旧版镜像升级：补齐响应字段与数据源指纹，不重建已有数据。
     _ensure_column(conn, "events", "rsp_header", "TEXT")
     _ensure_column(conn, "events", "rsp_body", "TEXT")
+    _ensure_column(conn, "events", "source_id", "INTEGER")
+    _ensure_column(conn, "events", "basic_json", "TEXT")
+    _ensure_column(conn, "events", "detail_json", "TEXT")
     _ensure_column(conn, "sync_runs", "source_fp", "TEXT")
+    _ensure_column(conn, "sync_runs", "max_source_id", "INTEGER")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_source_id ON events(source_id)")
     conn.commit()
     try:
         os.chmod(DB_PATH, 0o600)

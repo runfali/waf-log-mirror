@@ -7,6 +7,7 @@ SSH_HOST on first install).  This process never opens the WAF database for
 writing: every psql session starts with default_transaction_read_only=on and
 only sends catalog reads plus one COPY (SELECT ...) stream.
 """
+import argparse
 import csv
 import json
 import subprocess
@@ -26,29 +27,31 @@ from store import (all_settings, connect, get_setting, get_state, init_db, prune
                    set_setting, set_state)
 
 EXPECTED_COLUMNS = len(source.OUTPUT_COLUMNS)
-OVERLAP_SECONDS = 3600
 BATCH_SIZE = 500
 SYNC_STALE_SECONDS = 1800
 
 # COPY can legitimately carry a large payload or request body.  Python's csv
 # module defaults to 131072 bytes per field, which used to fail mid-stream.
 try:
-    csv.field_size_limit(4 * 1024 * 1024)
+    csv.field_size_limit(64 * 1024 * 1024)
 except OverflowError:
-    csv.field_size_limit(1024 * 1024)
+    csv.field_size_limit(8 * 1024 * 1024)
 
 UPSERT = """INSERT INTO events (
-event_id,created_at,host,src_ip,country,province,city,asn_org,attack_type,risk_level,action,
+source_id,event_id,created_at,host,src_ip,country,province,city,asn_org,attack_type,risk_level,action,
 rule_id,policy_name,url_path,ja4_fingerprint,method,status_code,query_string,payload,req_body,
-req_header,location,decode_path,rsp_header,rsp_body) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(event_id) DO UPDATE SET created_at=excluded.created_at,host=excluded.host,
-src_ip=excluded.src_ip,country=excluded.country,province=excluded.province,city=excluded.city,
-asn_org=excluded.asn_org,attack_type=excluded.attack_type,risk_level=excluded.risk_level,
-action=excluded.action,rule_id=excluded.rule_id,policy_name=excluded.policy_name,
-url_path=excluded.url_path,ja4_fingerprint=excluded.ja4_fingerprint,method=excluded.method,
-status_code=excluded.status_code,query_string=excluded.query_string,payload=excluded.payload,
-req_body=excluded.req_body,req_header=excluded.req_header,location=excluded.location,
-decode_path=excluded.decode_path,rsp_header=excluded.rsp_header,rsp_body=excluded.rsp_body"""
+req_header,location,decode_path,rsp_header,rsp_body,basic_json,detail_json)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(event_id) DO UPDATE SET source_id=excluded.source_id,created_at=excluded.created_at,
+host=excluded.host,src_ip=excluded.src_ip,country=excluded.country,province=excluded.province,
+city=excluded.city,asn_org=excluded.asn_org,attack_type=excluded.attack_type,
+risk_level=excluded.risk_level,action=excluded.action,rule_id=excluded.rule_id,
+policy_name=excluded.policy_name,url_path=excluded.url_path,
+ja4_fingerprint=excluded.ja4_fingerprint,method=excluded.method,status_code=excluded.status_code,
+query_string=excluded.query_string,payload=excluded.payload,req_body=excluded.req_body,
+req_header=excluded.req_header,location=excluded.location,decode_path=excluded.decode_path,
+rsp_header=excluded.rsp_header,rsp_body=excluded.rsp_body,basic_json=excluded.basic_json,
+detail_json=excluded.detail_json"""
 
 
 def _int(value, default=0):
@@ -64,22 +67,26 @@ def _int(value, default=0):
 def _row(values):
     if len(values) != EXPECTED_COLUMNS:
         raise source.SourceError("CSV 列数异常：期望 %s，实际 %s" % (EXPECTED_COLUMNS, len(values)))
-    created = _int(values[1])
+    created = _int(values[2])
     return (
-        values[0], created, values[2], values[3], values[4], values[5], values[6], values[7],
-        _int(values[8]), _int(values[9]), _int(values[10]), values[11], values[12], values[13],
-        values[14], values[15], _int(values[16]), values[17], values[18], values[19],
-        values[20], values[21], values[22], values[23], values[24],
+        _int(values[0]), values[1], created,
+        values[3], values[4], values[5], values[6], values[7], values[8],
+        _int(values[9]), _int(values[10]), _int(values[11]),
+        values[12], values[13], values[14], values[15], values[16],
+        _int(values[17]), values[18], values[19], values[20], values[21], values[22],
+        values[23], values[24], values[25],
+        values[26] or None, values[27] or None,
     )
 
 
-def pull(conn, cfg, schema, start_ts):
-    proc, wait = source.stream(cfg, schema, start_ts)
+def pull(conn, cfg, schema, cursor):
+    proc, wait = source.stream(cfg, schema, cursor, BATCH_SIZE)
     killer = threading.Timer(wait, proc.kill)
     killer.daemon = True
     killer.start()
     rows = 0
     max_ts = 0
+    max_id = 0
     batch = []
     try:
         reader = csv.reader(proc.stdout)
@@ -98,7 +105,8 @@ def pull(conn, cfg, schema, start_ts):
             if not raw or not raw[0]:
                 continue
             record = _row(raw)
-            max_ts = max(max_ts, record[1])
+            max_ts = max(max_ts, record[2])
+            max_id = max(max_id, record[0])
             batch.append(record)
             rows += 1
             if len(batch) >= BATCH_SIZE:
@@ -113,7 +121,7 @@ def pull(conn, cfg, schema, start_ts):
         code = proc.wait(timeout=10)
         if code != 0:
             raise source.SourceError("同步进程失败（exit %s）：%s" % (code, source._scrub(err, cfg)))
-        return rows, max_ts
+        return rows, max_ts, max_id
     except csv.Error as exc:
         raise source.SourceError("CSV 解析失败（字段过大或格式异常）：%s" % str(exc)[:300])
     finally:
@@ -161,15 +169,61 @@ def _load(conn):
     return cfg, values
 
 
-def _start_ts(conn, cfg):
-    last = _int(get_state(conn, "last_ts", "0"))
+def _start_cursor(conn, cfg):
+    last = _int(get_state(conn, "last_source_id", "0"))
     if last:
-        return max(0, last - OVERLAP_SECONDS)
+        return last
     days = _int(cfg.get("initial_days", 30), 30)
-    return max(0, int(time.time()) - days * 86400) if days else 0
+    return source.initial_cursor(cfg, days)
 
 
-def main():
+def _pull_batches(conn, cfg, schema, cursor, target=None, max_batches=20, max_seconds=240, run_id=None):
+    """Pull consecutive id ranges, committing state after every batch."""
+    rows_total = 0
+    max_ts = 0
+    max_id = cursor
+    started = time.time()
+    batch_no = 0
+    while batch_no < max_batches:
+        try:
+            rows, batch_ts, batch_id = pull(conn, cfg, schema, cursor)
+        except source.SourceError:
+            # A SafeLine upgrade may change optional columns.  Re-probe once
+            # and retry this batch; event_id upserts make the retry idempotent.
+            probed = source.inspect(cfg)
+            schema = probed["schema"]
+            _save_schema(conn, schema, probed.get("server_version", ""))
+            rows, batch_ts, batch_id = pull(conn, cfg, schema, cursor)
+        rows_total += rows
+        if batch_ts:
+            max_ts = max(max_ts, batch_ts)
+        if batch_id > max_id:
+            max_id = batch_id
+            cursor = batch_id
+            set_state(conn, "last_source_id", str(cursor))
+            if max_ts:
+                set_state(conn, "last_ts", str(max_ts))
+            if run_id is not None:
+                conn.execute(
+                    "UPDATE sync_runs SET rows=?, max_ts=?, max_source_id=? WHERE id=?",
+                    (rows_total, max_ts or None, max_id, run_id),
+                )
+            conn.commit()
+        if target is not None and cursor >= target:
+            break
+        if rows < BATCH_SIZE:
+            break
+        if max_seconds and time.time() - started >= max_seconds:
+            break
+        batch_no += 1
+    return rows_total, max_ts, max_id, schema
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Mirror SafeLine detect logs into local SQLite")
+    parser.add_argument("--full-backfill", action="store_true",
+                        help="read every basic.id from 0 up to a fixed capture watermark")
+    args = parser.parse_args(argv)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     lock = open(DATA_DIR / "sync.lock", "w")
     if fcntl is not None:
@@ -191,6 +245,7 @@ def main():
     run_id = None
     rows = 0
     max_ts = 0
+    max_id = 0
     try:
         try:
             cfg, values = _load(conn)
@@ -216,23 +271,30 @@ def main():
             probed = source.inspect(cfg)
             schema = probed["schema"]
             _save_schema(conn, schema, probed.get("server_version", ""))
-        start_ts = _start_ts(conn, cfg)
-        try:
-            rows, max_ts = pull(conn, cfg, schema, start_ts)
-        except source.SourceError:
-            # A SafeLine upgrade may add or remove optional columns.  Re-probe
-            # once and retry; the retry is idempotent because event_id upserts.
-            probed = source.inspect(cfg)
-            schema = probed["schema"]
-            _save_schema(conn, schema, probed.get("server_version", ""))
-            rows, max_ts = pull(conn, cfg, schema, start_ts)
+        if args.full_backfill:
+            cursor = 0
+            target = source.max_source_id(cfg)
+            print("full backfill target=%s" % target, flush=True)
+        else:
+            cursor = _start_cursor(conn, cfg)
+            target = None
+        if target is None or cursor < target:
+            rows, max_ts, max_id, schema = _pull_batches(
+                conn, cfg, schema, cursor, target=target,
+                max_batches=(1000000000 if args.full_backfill else 20),
+                max_seconds=(None if args.full_backfill else 240),
+                run_id=run_id,
+            )
+        else:
+            max_id = cursor
+        set_state(conn, "last_source_id", str(max_id))
         if max_ts:
             set_state(conn, "last_ts", str(max_ts))
         set_state(conn, "source_fp", current_fp)
         set_setting(conn, "source_fingerprint", current_fp)
         conn.execute(
-            "UPDATE sync_runs SET finished_at=?,status='success',rows=?,max_ts=? WHERE id=?",
-            (int(time.time()), rows, max_ts or None, run_id),
+            "UPDATE sync_runs SET finished_at=?,status='success',rows=?,max_ts=?,max_source_id=? WHERE id=?",
+            (int(time.time()), rows, max_ts or None, max_id or None, run_id),
         )
         conn.commit()
         try:
@@ -241,15 +303,15 @@ def main():
                 print("pruned old events=%s" % removed, flush=True)
         except Exception as exc:
             print("event retention skipped: %s" % str(exc)[:200], file=sys.stderr, flush=True)
-        print("sync ok rows=%s max_ts=%s source=%s" % (rows, max_ts, current_fp), flush=True)
+        print("sync ok rows=%s max_ts=%s cursor=%s source=%s" % (rows, max_ts, max_id, current_fp), flush=True)
         return 0
     except Exception as exc:
         conn.rollback()
         msg = str(exc)[:1800]
         if run_id is not None:
             conn.execute(
-                "UPDATE sync_runs SET finished_at=?,status='error',rows=?,max_ts=?,error=? WHERE id=?",
-                (int(time.time()), rows, max_ts or None, msg, run_id),
+                "UPDATE sync_runs SET finished_at=?,status='error',rows=?,max_ts=?,max_source_id=?,error=? WHERE id=?",
+                (int(time.time()), rows, max_ts or None, max_id or None, msg, run_id),
             )
             conn.commit()
         print("sync failed: " + msg, file=sys.stderr, flush=True)
